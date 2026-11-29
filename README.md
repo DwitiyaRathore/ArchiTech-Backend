@@ -10,13 +10,21 @@ Web-based 3D construction planning and material cost estimation.
 4. **Edit any rate in the unit your supplier quotes** — sand per brass/cft/tonne, cement per bag/kg/tonne, steel per
    kg/quintal/tonne, tiles per m²/sq ft, paint per litre/tin/bucket… Quantities to buy switch to the same unit.
    Pick **Basic / Standard / Premium** finishes in one click. Enter a **budget** to get cheaper substitutions.
-5. Choose **G to G+3 floors** (staircase, bigger footings and columns are added) and **115 or 230 mm inner walls**.
-6. Switch to the **2D floor plan** to draw walls, **place doors and windows of any size** (width, height, sill; click
-   one to resize or remove it), and **mark and name rooms**. Openings get marks (D1, W1…) matching the schedule.
-7. See a **stage-wise payment schedule** (foundation → finishing) for loans or contractor payments.
-8. Export a **Bill of Quantities PDF** (summary, payment schedule, materials to procure, detailed BoQ, door/window
-   schedule, budget review, assumptions, disclaimer, floor plan), the **2D plan PDF**, or a **CSV for Excel**.
-9. **Save / Open** the project as a file to share it with a contractor or keep a backup.
+5. Choose **G to G+3 floors** — **each floor has its own layout**. Pick the floor to edit, use **Copy floor below**
+   as a start, **Cut area** for terraces and setbacks, **Add slab** for balconies and extensions. The plan shows the
+   floor below in grey so walls and columns line up. Inner walls 115 or 230 mm.
+6. Switch to the **2D floor plan** to draw walls, **place doors and windows of any size and type** (teak main door,
+   flush, PVC; aluminium, uPVC or wooden windows, with or without MS grills), and **mark and name rooms**.
+   Openings get marks (D1, W1…) matching the schedule.
+7. **Room finish schedule** — every room gets finishes from its type (bathrooms: anti-skid floor and 2.1 m wall
+   tiles; kitchens: counter wall tiles; pooja: marble; parking: IPS…). Change flooring (vitrified, ceramic,
+   anti-skid, marble, granite, Kota, IPS), skirting, wall-tile height, paint (distemper, emulsion, premium) and
+   ceiling (plain, POP or gypsum false ceiling) room by room; each room is priced separately.
+8. See a **stage-wise payment schedule** (foundation → finishing) for loans or contractor payments.
+9. Export a **Bill of Quantities PDF** (summary, payment schedule, materials, detailed BoQ, room finish schedule,
+   door/window schedule, budget review, assumptions, disclaimer, one plan sheet per floor), the **plan PDF**, or a
+   **CSV for Excel**.
+10. **Save / Open** the project as a file to share it with a contractor or keep a backup.
 
 ### For teams
 
@@ -108,3 +116,20 @@ GitHub Actions runs the same tests on every push and pull request (`.github/work
 ```
 
 A plain number is in the base unit shown by `GET /rates`; an object gives the price in any unit listed there.
+
+Per-floor layouts, room finishes and door/window types:
+
+```json
+{
+  "floors": [
+    {"voxels": [[0, 0, 0, "floor"], ...],
+     "rooms": [{"name": "Bathroom", "x0": 15, "z0": 1, "x1": 28, "z1": 8,
+                "finish": {"floor": "antiskid", "dado": 2.1, "paint": "emulsion", "ceiling": "plain"}}]},
+    {"voxels": [...], "rooms": [...]}
+  ],
+  "opening_specs": {"0|14,24": "main", "1|3,0": "upvc_grill"}
+}
+```
+
+`opening_specs` keys are `floor|x,z` of the opening's first block. `GET /rates` lists room types, finishes and
+door/window types under `finishes`. The older single-floor form (`voxels` + `options.storeys`) still works.

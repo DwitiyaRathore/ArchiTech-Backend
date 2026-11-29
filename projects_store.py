@@ -88,7 +88,7 @@ def init_db():
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
             rev INTEGER NOT NULL, author TEXT NOT NULL, assignee TEXT NOT NULL DEFAULT '',
-            text TEXT NOT NULL, x INTEGER, z INTEGER, status TEXT NOT NULL DEFAULT 'Open',
+            text TEXT NOT NULL, x INTEGER, z INTEGER, floor INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'Open',
             created_at INTEGER NOT NULL, resolved_by TEXT, resolved_at INTEGER
         );
         CREATE TABLE IF NOT EXISTS activity (
@@ -97,6 +97,10 @@ def init_db():
             at INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL DEFAULT ''
         );
         """)
+        # Databases created before comments had a floor.
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(comments)")}
+        if "floor" not in cols:
+            c.execute("ALTER TABLE comments ADD COLUMN floor INTEGER NOT NULL DEFAULT 0")
 
 
 class StoreError(Exception):
@@ -347,18 +351,20 @@ def list_comments(project_id):
         return [dict(r) for r in rows]
 
 
-def add_comment(project_id, author, text, rev, x=None, z=None, assignee=""):
+def add_comment(project_id, author, text, rev, x=None, z=None, assignee="", floor=0):
     author = _text(author, "author", limit=MAX_NAME)
     text = _text(text, "text")
     assignee = _text(assignee, "assignee", required=False, limit=MAX_NAME)
+    if isinstance(floor, bool) or not isinstance(floor, int) or not 0 <= floor <= 3:
+        raise StoreError("'floor' must be 0 to 3.")
     for v, f in ((x, "x"), (z, "z")):
         if v is not None and (isinstance(v, bool) or not isinstance(v, int)):
             raise StoreError(f"'{f}' must be a whole number.")
     with _lock, _db() as c:
         p = _project_row(c, project_id)
         rev = rev if isinstance(rev, int) and not isinstance(rev, bool) else p["latest_rev"]
-        cur = c.execute("INSERT INTO comments (project_id, rev, author, assignee, text, x, z, status, created_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, 'Open', ?)", (project_id, rev, author, assignee, text, x, z, _now()))
+        cur = c.execute("INSERT INTO comments (project_id, rev, author, assignee, text, x, z, floor, status, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Open', ?)", (project_id, rev, author, assignee, text, x, z, floor, _now()))
         _log(c, project_id, author, "commented" + (f" for {assignee}" if assignee else ""), text[:120])
         cid = cur.lastrowid
     return next(cm for cm in list_comments(project_id) if cm["id"] == cid)

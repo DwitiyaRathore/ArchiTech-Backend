@@ -25,7 +25,7 @@ from budget_optimizer import optimize_budget
 
 # Detailed, geometry-based estimate used by the editor.
 from estimator import (DEFAULT_RATES, UNITS, SPEC_PRESETS, MAX_STOREYS,
-                       estimate_detailed, validate_detailed_request)
+                       estimate_detailed, validate_detailed_request, finish_catalogue)
 
 
 # ── CREATE THE FLASK APP ─────────────────────────────────────
@@ -405,6 +405,8 @@ def rates():
         "units": {k: [{"unit": u, "factor": f} for u, f in v] for k, v in UNITS.items()},
         "presets": SPEC_PRESETS,
         "max_storeys": MAX_STOREYS,
+        # room types with default finishes, and the door/window types
+        "finishes": finish_catalogue(),
     }), 200
 
 
@@ -435,12 +437,14 @@ def estimate_detailed_route():
     budget = data.get("budget")
     rates  = data.get("rates")
     options = data.get("options")
+    floors = data.get("floors")                 # per-floor layouts (new)
+    opening_specs = data.get("opening_specs")   # door/window types (new)
 
-    error = validate_detailed_request(voxels, rates, options)
+    error = validate_detailed_request(voxels, rates, options, floors, opening_specs)
     if error:
         return jsonify({"error": error}), 400
 
-    if not isinstance(rooms, list) or not all(isinstance(r, str) for r in rooms):
+    if floors is None and (not isinstance(rooms, list) or not all(isinstance(r, str) for r in rooms)):
         return jsonify({"error": "'rooms' must be a list of room names."}), 400
 
     if state is not None and not isinstance(state, str):
@@ -453,7 +457,8 @@ def estimate_detailed_route():
 
     try:
         result = estimate_detailed(voxels, rooms=rooms, state=state or None, rates=rates,
-                                   budget=budget, options=options)
+                                   budget=budget, options=options, floors=floors,
+                                   opening_specs=opening_specs)
         if "error" in result:
             return jsonify(result), 400
         return jsonify(result), 200
@@ -474,14 +479,10 @@ from estimator import MAX_VOXELS
 store.init_db()
 
 
-def project_estimate(data):
-    """Runs the detailed estimate for a saved project model."""
-    v = data.get("v")
+def _parse_blocks(v):
     if not isinstance(v, list):
-        raise store.StoreError("Project data has no blocks ('v').")
-    if len(v) > MAX_VOXELS:
-        raise store.StoreError(f"Too many blocks (max {MAX_VOXELS}).")
-    voxels = []
+        raise store.StoreError("Project data has no blocks.")
+    out = []
     for entry in v:
         if not (isinstance(entry, list) and len(entry) == 2 and isinstance(entry[0], str)):
             raise store.StoreError("Project blocks must be [\"x,y,z\", type] pairs.")
@@ -489,14 +490,42 @@ def project_estimate(data):
             x, y, z = (int(n) for n in entry[0].split(","))
         except ValueError:
             raise store.StoreError("Project blocks must be [\"x,y,z\", type] pairs.")
-        voxels.append([x, y, z, entry[1]])
-    rooms = [r.get("name", "") for r in data.get("rooms", []) if isinstance(r, dict)]
-    options = {"storeys": data.get("storeys", 1), "internal_wall": data.get("internalWall", 0.115)}
+        out.append([x, y, z, entry[1]])
+    return out
+
+
+ROOM_KEYS = ("name", "type", "x0", "z0", "x1", "z1", "finish")
+
+
+def model_floors(data):
+    """[(blocks, rooms)] for a saved project, old (one typical floor) or new (per floor) format."""
+    if isinstance(data.get("floors"), list):
+        return [(f.get("v", []), f.get("rooms", [])) for f in data["floors"] if isinstance(f, dict)]
+    storeys = data.get("storeys", 1) if isinstance(data.get("storeys"), int) else 1
+    return [(data.get("v", []), data.get("rooms", []))] * max(1, min(storeys, 4))
+
+
+def project_estimate(data):
+    """Runs the detailed estimate for a saved project model."""
+    floors = []
+    total = 0
+    for v, rooms in model_floors(data):
+        blocks = _parse_blocks(v)
+        total += len(blocks)
+        floors.append({"voxels": blocks, "rooms": [{k: r[k] for k in ROOM_KEYS if k in r}
+                                                   for r in rooms if isinstance(r, dict)]})
+    if total > MAX_VOXELS:
+        raise store.StoreError(f"Too many blocks (max {MAX_VOXELS}).")
+    if not floors or not all(f["voxels"] for f in floors):
+        raise store.StoreError("The model is empty.")
+    options = {"internal_wall": data.get("internalWall", 0.115)}
     rates = data.get("rates") or None
-    error = validate_detailed_request(voxels, rates, options) if voxels else "The model is empty."
+    specs = data.get("openingSpecs") or None
+    error = validate_detailed_request(None, rates, options, floors, specs)
     if error:
         raise store.StoreError(error)
-    result = estimate_detailed(voxels, rooms=rooms, state=data.get("state") or None, rates=rates, options=options)
+    result = estimate_detailed(state=data.get("state") or None, rates=rates, options=options,
+                               floors=floors, opening_specs=specs)
     if "error" in result:
         raise store.StoreError(result["error"])
     return result
@@ -604,15 +633,30 @@ def api_compare(pid):
                           "a": x["quantity"] if x else 0, "b": y["quantity"] if y else 0,
                           "diff": round((y["quantity"] if y else 0) - (x["quantity"] if x else 0), 2)})
 
-    va, vb = dict(map(tuple, da.get("v", []))), dict(map(tuple, db.get("v", [])))
+    def blocks_of(d):
+        return {f"{i}|{k}": t for i, (v, _) in enumerate(model_floors(d)) for k, t in map(tuple, v)}
+
+    def rooms_of(d):
+        return {r.get("id"): r for _, rooms in model_floors(d) for r in rooms if isinstance(r, dict)}
+
+    va, vb = blocks_of(da), blocks_of(db)
     blocks = {"added": sum(1 for k in vb if k not in va), "removed": sum(1 for k in va if k not in vb),
               "changed": sum(1 for k in vb if k in va and va[k] != vb[k])}
-    ra = {r.get("id"): r.get("name") for r in da.get("rooms", [])}
-    rb = {r.get("id"): r.get("name") for r in db.get("rooms", [])}
+    ra_full, rb_full = rooms_of(da), rooms_of(db)
+    ra = {i: r.get("name") for i, r in ra_full.items()}
+    rb = {i: r.get("name") for i, r in rb_full.items()}
     rooms = {"added": [rb[i] for i in rb if i not in ra], "removed": [ra[i] for i in ra if i not in rb],
              "renamed": [f"{ra[i]} → {rb[i]}" for i in rb if i in ra and ra[i] != rb[i]]}
-    settings = [f"{label}: {da.get(k)} → {db.get(k)}" for k, label in
-                (("storeys", "Floors"), ("internalWall", "Inner walls"), ("state", "Region")) if da.get(k) != db.get(k)]
+    na, nb = len(model_floors(da)), len(model_floors(db))
+    settings = [f"Floors: {na} → {nb}"] if na != nb else []
+    settings += [f"{label}: {da.get(k)} → {db.get(k)}" for k, label in
+                 (("internalWall", "Inner walls"), ("state", "Region")) if da.get(k) != db.get(k)]
+    refinished = [rb[i] for i in rb if i in ra_full and (ra_full[i].get("finish") != rb_full[i].get("finish")
+                                                           or ra_full[i].get("type") != rb_full[i].get("type"))]
+    if refinished:
+        settings.append("Finishes changed: " + ", ".join(refinished))
+    if da.get("openingSpecs") != db.get("openingSpecs"):
+        settings.append("Door/window types changed")
     if da.get("rates") != db.get("rates"):
         settings.append("Rates changed")
 
@@ -652,7 +696,7 @@ def api_list_comments(pid):
 def api_add_comment(pid):
     d = body()
     return jsonify(store.add_comment(pid, d.get("author"), d.get("text"), d.get("rev"),
-                                     d.get("x"), d.get("z"), d.get("assignee", ""))), 201
+                                     d.get("x"), d.get("z"), d.get("assignee", ""), d.get("floor", 0))), 201
 
 
 @app.route("/api/projects/<pid>/comments/<int:cid>", methods=["PATCH"])

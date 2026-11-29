@@ -94,6 +94,8 @@
           <button data-tool="door">Door</button>
           <button data-tool="window">Window</button>
           <button data-tool="erase">Erase</button>
+          <button data-tool="cut" title="Remove an area of this floor">Cut area</button>
+          <button data-tool="slab" title="Add floor and roof slab">Add slab</button>
           <button data-tool="comment">Comment</button>
         </div>
         <p class="note" id="tool2dHint"></p>
@@ -104,6 +106,7 @@
             <label>Height<select id="opH"></select></label>
             <label id="opSillWrap">Sill<select id="opSill"></select></label>
           </div>
+          <label class="op-type">Type<select id="opType"></select></label>
           <p class="note" id="openingNote"></p>
           <button id="opRemove" class="btn small" hidden>Remove this opening</button>
         </div>
@@ -128,8 +131,13 @@
         </datalist>
       </section>
 
+      <section data-view="2d" data-needs-room="1" hidden>
+        <h2>Room finishes <span class="muted" id="rfName"></span></h2>
+        <div id="roomFinish" class="room-finish"></div>
+      </section>
+
       <section data-view="2d" hidden>
-        <h2>Door &amp; window schedule</h2>
+        <h2>Door &amp; window schedule <span class="muted" id="schedFloor"></span></h2>
         <table class="bill" id="scheduleTable"></table>
       </section>
     </aside>
@@ -140,6 +148,10 @@
         <button role="tab" data-view="3d" class="active">3D model</button>
         <button role="tab" data-view="2d">2D floor plan</button>
         <button role="tab" data-view="hub">Project &amp; team</button>
+        <span class="floor-pick" id="floorPick" hidden>
+          <label>Editing <select id="floorSel" aria-label="Floor being edited"></select></label>
+          <button id="copyFloorBtn" class="btn ghost small" title="Replace this floor with a copy of the floor below">Copy floor below</button>
+        </span>
         <button id="fitBtn" class="btn ghost small">Reset view</button>
       </div>
       <div class="lockbar" id="lockBanner" hidden></div>
@@ -201,6 +213,14 @@
           </table>
         </div>
         <button id="csvBtn" class="btn small" style="margin-top:10px">Download BoQ for Excel (CSV)</button>
+      </section>
+
+      <section>
+        <details id="finishBox">
+          <summary>Room finish schedule</summary>
+          <table class="bill"><tbody id="finishBody"></tbody></table>
+          <p class="note">Select a room on the 2D plan to change its flooring, wall tiles, paint and ceiling.</p>
+        </details>
       </section>
 
       <section>

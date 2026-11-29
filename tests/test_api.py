@@ -60,6 +60,58 @@ class EstimatorTests(unittest.TestCase):
         self.assertAlmostEqual(e["stages"][-1]["cumulative"], e["summary"]["total"], delta=1)
 
 
+def floor_model(model, rooms):
+    return {"voxels": voxels(model), "rooms": rooms}
+
+
+ROOMS = [{"name": "Living Room", "x0": 1, "z0": 1, "x1": 13, "z1": 23},
+         {"name": "Bathroom", "x0": 15, "z0": 1, "x1": 28, "z1": 8}]
+
+
+class FloorsAndFinishesTests(unittest.TestCase):
+    def test_smaller_top_floor_has_waterproofed_terrace(self):
+        top = box_model(nx=30, nz=15)
+        e = estimate_detailed(floors=[floor_model(box_model(), ROOMS), floor_model(top, [])])
+        terrace = 30 * 25 * 0.09 - 30 * 15 * 0.09
+        self.assertAlmostEqual(e["geometry"]["exposed_roof_m2"], terrace + 30 * 15 * 0.09, delta=0.1)
+        self.assertEqual(e["summary"]["storeys"], 2)
+        self.assertEqual([f["name"] for f in e["floors"]], ["Ground floor", "First floor"])
+
+    def test_room_types_get_default_finishes(self):
+        e = estimate_detailed(floors=[floor_model(box_model(), ROOMS)])
+        bath = next(f for f in e["finish_schedule"] if f["name"] == "Bathroom")
+        self.assertEqual(bath["type"], "bathroom")
+        self.assertEqual(bath["flooring"], "Anti-skid ceramic")
+        self.assertEqual(bath["dado_m"], 2.1)
+
+    def test_marble_costs_more_than_vitrified(self):
+        plain = estimate_detailed(floors=[floor_model(box_model(), ROOMS)])["summary"]["total"]
+        rooms = [dict(ROOMS[0], finish={"floor": "marble", "ceiling": "gypsum"}), ROOMS[1]]
+        fancy = estimate_detailed(floors=[floor_model(box_model(), rooms)])["summary"]["total"]
+        self.assertGreater(fancy, plain)
+
+    def test_opening_specs_change_price_and_marks(self):
+        m = box_model()
+        for y in range(1, 8):
+            for x in (14, 15, 16):
+                m["v"].remove([f"{x},{y},24", "wall"]); m["v"].append([f"{x},{y},24", "door"])
+        auto = estimate_detailed(floors=[floor_model(m, ROOMS)])
+        self.assertEqual(auto["openings"][0]["spec"], "main")         # widest outside ground-floor door
+        self.assertEqual(auto["openings"][0]["mark"], "D1")
+        flush = estimate_detailed(floors=[floor_model(m, ROOMS)], opening_specs={"0|14,24": "flush"})
+        self.assertLess(flush["summary"]["total"], auto["summary"]["total"])
+
+    def test_bad_finish_is_rejected(self):
+        c = app.test_client()
+        bad = [dict(ROOMS[0], finish={"floor": "gold"})]
+        r = c.post("/estimate/detailed", json={"floors": [{"voxels": voxels(box_model()), "rooms": bad}]})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("gold", r.json["error"])
+        r = c.post("/estimate/detailed", json={"floors": [{"voxels": voxels(box_model()), "rooms": ROOMS}],
+                                               "opening_specs": {"0|1,1": "castle"}})
+        self.assertEqual(r.status_code, 400)
+
+
 class WorkspaceTests(unittest.TestCase):
     def setUp(self):
         self.c = app.test_client()
@@ -124,6 +176,17 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(r.json["comments"][0]["resolved_by"], "Asha")
         actions = [a["action"] for a in self.c.get(f"/api/projects/{pid}/activity").json["activity"]]
         self.assertIn("resolved a comment", actions)
+
+    def test_per_floor_project_compare(self):
+        pid = self.p["id"]
+        g = box_model()
+        per_floor = {**g, "floors": [{"v": g["v"], "rooms": [{"id": "r1", "name": "Living Room", "x0": 1, "z0": 1, "x1": 28, "z1": 23}]},
+                                     {"v": box_model(nx=30, nz=15)["v"], "rooms": []}]}
+        r = self.c.post(f"/api/projects/{pid}/revisions",
+                        json={"author": "Ravi", "note": "Smaller first floor", "data": per_floor, "base_rev": 1})
+        self.assertEqual(r.status_code, 201, r.json)
+        cmp = self.c.get(f"/api/projects/{pid}/compare?a=1&b=2").json
+        self.assertIn("Floors: 1 → 2", cmp["changes"]["settings"])
 
     def test_validation(self):
         self.assertEqual(self.c.post("/api/projects", json={"name": "", "author": "A", "data": box_model()}).status_code, 400)

@@ -36,8 +36,12 @@ const m = (cells) => (cells * VOXEL_M).toFixed(2).replace(/\.?0+$/, '');
 // ── App state ───────────────────────────────────────────────
 const S = {
   nx: 30, nz: 25, ny: 10,           // grid: x = length, z = width, ny = wall levels
-  voxels: new Map(),                // "x,y,z" → type
-  rooms: [],                        // {id, name, x0, z0, x1, z1, color}
+  // One entry per storey, each with its own layout in local coordinates
+  // (y = 0 floor slab, walls from y = 1, ceiling/roof at ny + 1).
+  floors: [{ voxels: new Map(), rooms: [] }],   // rooms: {id, name, x0, z0, x1, z1, color, type?, finish?}
+  floor: 0,                         // floor being edited
+  openingSpecs: {},                 // "floor|x,z" → door/window type chosen by the user
+  newSpec: { door: '', window: '' },// type for newly placed openings ('' = automatic)
   view: '3d',
   tool3d: 'add',
   paintType: 'wall',
@@ -48,13 +52,19 @@ const S = {
   estimate: null,
   history: [],
   rates: {},                        // user overrides: key → {rate, unit}
-  storeys: 1,                       // 1 = ground only, 2 = G+1 …
   internalWall: 0.115,              // inner wall thickness in metres
   // Opening sizes in blocks (1 block = 0.3 m). Door 0.9 × 2.1 m;
   // window 1.2 × 1.2 m with a 0.9 m sill.
   openingSize: { door: { w: 3, h: 7, sill: 0 }, window: { w: 4, h: 4, sill: 3 } },
   selectedOpening: null,            // {type, cells: [[x,z]…], dir: [dx,dz]}
 };
+
+// S.voxels / S.rooms always mean the floor being edited; S.storeys is the floor count.
+Object.defineProperty(S, 'voxels', { get: () => S.floors[S.floor].voxels, set: (v) => { S.floors[S.floor].voxels = v; } });
+Object.defineProperty(S, 'rooms', { get: () => S.floors[S.floor].rooms, set: (r) => { S.floors[S.floor].rooms = r; } });
+Object.defineProperty(S, 'storeys', { get: () => S.floors.length });
+const FLOOR_NAMES = ['Ground floor', 'First floor', 'Second floor', 'Third floor'];
+const FLOOR_SHORT = ['GF', 'FF', 'SF', 'TF'];
 
 const key = (x, y, z) => `${x},${y},${z}`;
 const parse = (k) => k.split(',').map(Number);
@@ -85,6 +95,12 @@ function generate(Lm, Wm, Hm) {
   if (nz >= 8) { placeOpening(0, cz, 'window'); placeOpening(nx - 1, cz, 'window'); }
 
   S.rooms = [{ id: uid(), name: 'Living Room', x0: 1, z0: 1, x1: nx - 2, z1: nz - 2, color: ROOM_COLORS[0] }];
+  // Upper floors start as copies of the ground floor; edit each one after.
+  const count = clamp(parseInt($('storeys').value, 10) || 1, 1, 4);
+  S.floors = [S.floors[S.floor]];
+  S.floor = 0;
+  S.openingSpecs = {};
+  for (let f = 1; f < count; f++) S.floors.push(copyFloor(S.floors[0]));
   S.selectedRoom = null;
   S.cutLevel = totalLevels();
   S.selectedOpening = null;
@@ -168,24 +184,127 @@ function findOpening(x, z) {
 }
 
 function removeOpening(op) {
+  delete S.openingSpecs[specKey(op)];
   for (const [x, z] of op.cells) stampColumn(x, z);
+}
+
+// Door/window types are keyed by floor and the opening's first cell,
+// matching the estimator ("0|12,24").
+const specKey = (op, f = S.floor) => `${f}|${op.cells[0][0]},${op.cells[0][1]}`;
+// What the last estimate says about an opening: its mark and resolved type.
+function openingInfo(op, f = S.floor) {
+  const k = specKey(op, f);
+  return S.estimate?.openings?.find((o) => `${o.floor}|${o.key}` === k) || null;
+}
+
+// ── Floors ──────────────────────────────────────────────────
+function copyFloor(fl) {
+  return {
+    voxels: new Map(fl.voxels),
+    rooms: fl.rooms.map((r) => ({ ...r, id: uid(), finish: r.finish ? { ...r.finish } : undefined })),
+  };
+}
+function copySpecs(from, to) {
+  for (const k of Object.keys(S.openingSpecs)) if (k.startsWith(`${to}|`)) delete S.openingSpecs[k];
+  for (const [k, v] of Object.entries(S.openingSpecs)) {
+    if (k.startsWith(`${from}|`)) S.openingSpecs[`${to}|${k.split('|')[1]}`] = v;
+  }
+}
+// Cut: remove a whole rectangle of this floor. Slab: add floor + roof there.
+function areaEdit(d, mode) {
+  pushHistory();
+  let changed = 0;
+  for (let x = d.x0; x <= d.x1; x++) for (let z = d.z0; z <= d.z1; z++) {
+    if (mode === 'cut') {
+      for (let y = 0; y <= S.ny + 1; y++) changed += S.voxels.delete(key(x, y, z)) ? 1 : 0;
+      for (const k of Object.keys(S.openingSpecs)) if (k === `${S.floor}|${x},${z}`) delete S.openingSpecs[k];
+    } else {
+      for (const [y, t] of [[0, 'floor'], [S.ny + 1, 'roof']]) {
+        if (!S.voxels.has(key(x, y, z))) { S.voxels.set(key(x, y, z), t); changed++; }
+      }
+    }
+  }
+  const roomsBefore = JSON.stringify(S.rooms);
+  if (mode === 'cut') {
+    // Rooms entirely inside the cut go; rooms cut across one side are shortened.
+    S.rooms = S.rooms.filter((r) => !(r.x0 >= d.x0 && r.x1 <= d.x1 && r.z0 >= d.z0 && r.z1 <= d.z1));
+    for (const r of S.rooms) {
+      const spansX = d.x0 <= r.x0 && d.x1 >= r.x1, spansZ = d.z0 <= r.z0 && d.z1 >= r.z1;
+      if (spansX && d.z0 > r.z0 && d.z0 <= r.z1 && d.z1 >= r.z1) r.z1 = d.z0 - 1;
+      else if (spansX && d.z1 < r.z1 && d.z1 >= r.z0 && d.z0 <= r.z0) r.z0 = d.z1 + 1;
+      else if (spansZ && d.x0 > r.x0 && d.x0 <= r.x1 && d.x1 >= r.x1) r.x1 = d.x0 - 1;
+      else if (spansZ && d.x1 < r.x1 && d.x1 >= r.x0 && d.x0 <= r.x0) r.x0 = d.x1 + 1;
+    }
+  }
+  if (!changed && JSON.stringify(S.rooms) === roomsBefore) { S.history.pop(); return; }
+  S.selectedOpening = null;
+  onModelChanged();
+}
+
+function setFloor(f) {
+  S.floor = clamp(f, 0, S.storeys - 1);
+  S.selectedRoom = null;
+  S.selectedOpening = null;
+  if (S.estimate) renderEstimate();
+  syncFloorPicker();
+  renderRooms(); renderOpeningPanel(); renderPlan();
+  hub?.renderCommentPanel();
+}
+// Adds floors as copies of the top floor, or removes floors from the top.
+function setStoreys(n) {
+  n = clamp(n, 1, 4);
+  if (n < S.storeys) {
+    const lost = FLOOR_NAMES.slice(n, S.storeys).join(', ');
+    if (!confirm(`Remove ${lost}? Their walls, rooms and finishes will be deleted.`)) { syncControls(); return false; }
+    pushHistory();
+    S.floors = S.floors.slice(0, n);
+    for (const k of Object.keys(S.openingSpecs)) if (+k.split('|')[0] >= n) delete S.openingSpecs[k];
+  } else if (n > S.storeys) {
+    pushHistory();
+    while (S.storeys < n) {
+      S.floors.push(copyFloor(S.floors[S.storeys - 1]));
+      copySpecs(S.storeys - 2, S.storeys - 1);
+    }
+  }
+  S.floor = Math.min(S.floor, S.storeys - 1);
+  S.cutLevel = totalLevels();
+  return true;
+}
+function copyFloorBelow() {
+  if (S.floor === 0 || !editable()) return;
+  if (!confirm(`Replace the ${FLOOR_NAMES[S.floor].toLowerCase()} with a copy of the ${FLOOR_NAMES[S.floor - 1].toLowerCase()}?`)) return;
+  pushHistory();
+  S.floors[S.floor] = copyFloor(S.floors[S.floor - 1]);
+  copySpecs(S.floor - 1, S.floor);
+  S.selectedRoom = null; S.selectedOpening = null;
+  onModelChanged();
+}
+function syncFloorPicker() {
+  const sel = $('floorSel');
+  sel.innerHTML = S.floors.map((_, i) => `<option value="${i}">${FLOOR_NAMES[i]}</option>`).join('');
+  sel.value = String(S.floor);
+  $('copyFloorBtn').hidden = S.floor === 0;
+  $('floorPick').hidden = S.storeys < 2;
 }
 
 // Re-draws a selected opening at a new size, keeping its start point.
 function resizeOpening(op, size) {
+  const spec = S.openingSpecs[specKey(op)];
   removeOpening(op);
-  return placeOpening(0, 0, op.type, size, op.dir, op.cells[0]);
+  const placed = placeOpening(0, 0, op.type, size, op.dir, op.cells[0]);
+  if (placed && spec) S.openingSpecs[specKey(placed)] = spec;
+  return placed;
 }
 
 function counts() {
   const c = { wall: 0, floor: 0, roof: 0, window: 0, door: 0 };
-  for (const t of S.voxels.values()) c[t]++;
+  for (const fl of S.floors) for (const t of fl.voxels.values()) c[t]++;
   return c;
 }
 
 // ── History (undo) ──────────────────────────────────────────
 function snapshot() {
-  return JSON.stringify({ v: [...S.voxels], r: S.rooms });
+  return JSON.stringify({ f: S.floors.map((fl) => ({ v: [...fl.voxels], r: fl.rooms })), at: S.floor, sp: S.openingSpecs });
 }
 function pushHistory() {
   S.history.push(snapshot());
@@ -197,9 +316,12 @@ function undo() {
   const snap = S.history.pop();
   if (!snap) return;
   const d = JSON.parse(snap);
-  S.voxels = new Map(d.v);
-  S.rooms = d.r;
+  S.floors = d.f.map((fl) => ({ voxels: new Map(fl.v), rooms: fl.r }));
+  S.floor = Math.min(d.at, S.floors.length - 1);
+  S.openingSpecs = d.sp || {};
   if (!S.rooms.some((r) => r.id === S.selectedRoom)) S.selectedRoom = null;
+  S.selectedOpening = null;
+  syncControls();
   onModelChanged();
 }
 
@@ -231,7 +353,7 @@ function save() {
 function load() {
   try {
     const d = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
-    if (!d || !Array.isArray(d.v)) return null;
+    if (!d || !(Array.isArray(d.v) || Array.isArray(d.floors))) return null;
     return d;
   } catch { return null; }
 }
@@ -284,15 +406,14 @@ const toWorld = (x, y, z) => new THREE.Vector3(x - S.nx / 2 + 0.5, y + 0.5, z - 
 const storeyLevels = () => S.ny + 1;               // world levels per storey (slab + walls)
 const totalLevels = () => S.storeys * storeyLevels() + 1;
 
-// The model is ONE typical floor. Upper floors are drawn as copies:
-// floor f sits f × (ny + 1) levels higher, and its floor slab is the
-// slab of the floor below (drawn in floor colour except on the top).
+// Floor f sits f × (ny + 1) levels up. Its floor slab is the roof slab of
+// the floor below (drawn in floor colour), except where it overhangs.
 function toModel(x, yw, z) {
   const L = storeyLevels();
   let f = Math.floor(yw / L), y = yw - f * L;
-  if (y === 0 && f > 0) { y = S.ny + 1; f -= 1; }
+  if (y === 0 && f > 0 && (f >= S.storeys || S.floors[f - 1].voxels.has(key(x, S.ny + 1, z)))) { y = S.ny + 1; f -= 1; }
   if (f >= S.storeys || yw < 0) return null;
-  return [x, y, z];
+  return { cell: [x, y, z], f };
 }
 
 function rebuild3d() {
@@ -300,13 +421,15 @@ function rebuild3d() {
   const buckets = Object.fromEntries(TYPES.map((t) => [t, []]));
   const N = S.storeys, L = storeyLevels();
   for (let f = 0; f < N; f++) {
-    for (const [k, t] of S.voxels) {
+    const below = f > 0 ? S.floors[f - 1].voxels : null;
+    for (const [k, t] of S.floors[f].voxels) {
       const [x, y, z] = parse(k);
-      if (f > 0 && y === 0) continue;
+      if (f > 0 && y === 0 && below.has(key(x, S.ny + 1, z))) continue;
       const yw = y + f * L;
       if (yw > S.cutLevel) continue;
       let shown = t;
-      if (t === 'roof' && f < N - 1) shown = 'floor';
+      // a slab with a floor above it reads as floor; an open terrace stays roof
+      if (t === 'roof' && f < N - 1 && S.floors[f + 1].voxels.has(key(x, 0, z))) shown = 'floor';
       if (t === 'roof' && f === N - 1 && !S.showRoof) continue;
       buckets[shown].push([x, yw, z]);
     }
@@ -383,11 +506,12 @@ function targetFor(p, mode) {
   if (!p) return null;
   const world = mode === 'add' ? p.adj : p.cell;
   if (!world) return null;
-  const model = toModel(...world);
-  if (!model || !inBounds(...model)) return null;
-  if (mode === 'add' && S.voxels.has(key(...model))) return null;
-  if (mode !== 'add' && !S.voxels.has(key(...model))) return null;
-  return { world, model };
+  const m = toModel(...world);
+  if (!m || !inBounds(...m.cell)) return null;
+  const vox = S.floors[m.f].voxels;
+  if (mode === 'add' && vox.has(key(...m.cell))) return null;
+  if (mode !== 'add' && !vox.has(key(...m.cell))) return null;
+  return { world, model: m.cell, f: m.f, vox };
 }
 
 let downAt = null;
@@ -399,11 +523,10 @@ renderer.domElement.addEventListener('pointermove', (e) => {
   if (t) {
     ghost.position.copy(toWorld(...t.world));
     ghost.material.color.set(mode === 'remove' ? 0xc0392b : mode === 'paint' ? TYPE_INFO[S.paintType].color : 0x1f2328);
-    const cur = S.voxels.get(key(...t.model));
-    const floorNo = Math.floor(t.world[1] / storeyLevels());
+    const cur = t.vox.get(key(...t.model));
     setHud(`${mode === 'add' ? 'Add ' + TYPE_INFO[S.paintType].label : mode === 'remove' ? 'Remove' : 'Paint ' + TYPE_INFO[S.paintType].label}`
       + ` · cell ${t.model[0]}, ${t.model[2]} · level ${t.model[1]}${cur ? ' · ' + TYPE_INFO[cur].label : ''}`
-      + (S.storeys > 1 ? ` · edits every floor (pointing at ${floorNo === 0 ? 'ground' : 'floor ' + floorNo})` : ''));
+      + (S.storeys > 1 ? ` · ${FLOOR_NAMES[t.f]}` : ''));
   } else setHud('');
 });
 renderer.domElement.addEventListener('pointerleave', () => { ghost.visible = false; setHud(''); });
@@ -416,10 +539,11 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   const t = targetFor(pick(e), mode);
   if (!t || !editable()) return;
   const k = key(...t.model);
-  if (mode === 'paint' && S.voxels.get(k) === S.paintType) return;
+  if (mode === 'paint' && t.vox.get(k) === S.paintType) return;
   pushHistory();
-  if (mode === 'add' || mode === 'paint') S.voxels.set(k, S.paintType);
-  else S.voxels.delete(k);
+  if (mode === 'add' || mode === 'paint') t.vox.set(k, S.paintType);
+  else t.vox.delete(k);
+  if (t.f !== S.floor) setFloor(t.f);      // the plan follows the floor you edit
   onModelChanged();
 });
 
@@ -433,9 +557,9 @@ let planDrag = null;     // {x0, z0, x1, z1} while drawing a room
 let planHover = null;
 
 // What sits in each wall column: door > window > wall > (empty).
-function planCells() {
+function planCells(vox = S.voxels) {
   const cells = new Map();
-  for (const [k, t] of S.voxels) {
+  for (const [k, t] of vox) {
     const [x, y, z] = parse(k);
     const ck = x + ',' + z;
     if (y === 0) {
@@ -477,6 +601,16 @@ function drawPlan(ctx, w, h, opts = {}) {
     const [x, z] = ck.split(',').map(Number);
     ctx.fillStyle = '#efe9df';
     ctx.fillRect(X(x), Y(z), s + 0.5, s + 0.5);
+  }
+
+  // walls of the floor below, faintly, so walls and columns line up
+  if (!opts.print && S.floor > 0) {
+    ctx.fillStyle = 'rgba(43,43,43,.16)';
+    for (const [ck, t] of planCells(S.floors[S.floor - 1].voxels)) {
+      if (t === 'floor' || cells.get(ck) && cells.get(ck) !== 'floor') continue;
+      const [x, z] = ck.split(',').map(Number);
+      ctx.fillRect(X(x), Y(z), s + 0.5, s + 0.5);
+    }
   }
 
   // rooms
@@ -539,8 +673,9 @@ function drawPlan(ctx, w, h, opts = {}) {
   // in-progress room rectangle
   if (opts.drag) {
     const d = normRect(opts.drag);
-    ctx.fillStyle = 'rgba(200,87,44,.12)';
-    ctx.strokeStyle = '#c8572c';
+    const tint = S.tool2d === 'cut' ? ['rgba(192,57,43,.18)', '#c0392b'] : S.tool2d === 'slab' ? ['rgba(47,125,79,.16)', '#2f7d4f'] : ['rgba(200,87,44,.12)', '#c8572c'];
+    ctx.fillStyle = tint[0];
+    ctx.strokeStyle = tint[1];
     ctx.lineWidth = 2;
     ctx.fillRect(X(d.x0), Y(d.z0), (d.x1 - d.x0 + 1) * s, (d.z1 - d.z0 + 1) * s);
     ctx.strokeRect(X(d.x0), Y(d.z0), (d.x1 - d.x0 + 1) * s, (d.z1 - d.z0 + 1) * s);
@@ -559,7 +694,7 @@ function drawPlan(ctx, w, h, opts = {}) {
 
   // door / window marks (D1, W1 …) — same numbering as the schedule
   const openings = listOpenings();
-  const marks = openingMarks(openings);
+  const marks = openings.map((op) => openingInfo(op)?.mark || '');
   ctx.font = `700 ${clamp(s * 0.55, 8, 12) * fs}px Inter, sans-serif`;
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   openings.forEach((op, i) => {
@@ -580,16 +715,16 @@ function drawPlan(ctx, w, h, opts = {}) {
 
   // review comment pins (never printed on issued drawings)
   if (!opts.print && hub) {
-    for (const p of hub.pins()) drawPin(ctx, X(p.x) + s / 2, Y(p.z) + s / 2, p.n, p.status === 'Open', p.selected);
+    for (const p of hub.pins().filter((c) => (c.floor || 0) === S.floor)) drawPin(ctx, X(p.x) + s / 2, Y(p.z) + s / 2, p.n, p.status === 'Open', p.selected);
     const pp = hub.pendingPin();
     if (pp) drawPin(ctx, X(pp[0]) + s / 2, Y(pp[1]) + s / 2, '+', true, true);
   }
 
-  if (!opts.print && S.storeys > 1) {
+  if (!opts.print) {
     ctx.font = '600 12px Inter, sans-serif';
     ctx.fillStyle = '#6b6f76';
     ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-    ctx.fillText(`Typical floor — repeated on all ${S.storeys} floors (${storeyName(S.storeys)})`, 12, 10);
+    ctx.fillText(`${FLOOR_NAMES[S.floor]} plan${S.storeys > 1 ? ` — floor ${S.floor + 1} of ${S.storeys}${S.floor > 0 ? ' · grey: walls of the floor below' : ''}` : ''}`, 12, 10);
   }
 
   drawDimensions(ctx, L, fs);
@@ -749,7 +884,7 @@ planCanvas.addEventListener('pointerdown', (e) => {
   if (!editable()) return;
   if (S.tool2d === 'door' || S.tool2d === 'window') { openingClick(c); return; }
   planCanvas.setPointerCapture(e.pointerId);
-  if (S.tool2d === 'room') {
+  if (S.tool2d === 'room' || S.tool2d === 'cut' || S.tool2d === 'slab') {
     planDrag = { x0: c[0], z0: c[1], x1: c[0], z1: c[1] };
   } else {
     pushHistory();
@@ -765,7 +900,7 @@ planCanvas.addEventListener('pointermove', (e) => {
     const c = planCellAt(e, true);
     planDrag.x1 = c[0]; planDrag.z1 = c[1];
     const d = normRect(planDrag);
-    setHud(`Room ${m(d.x1 - d.x0 + 1)} × ${m(d.z1 - d.z0 + 1)} m · ${((d.x1 - d.x0 + 1) * (d.z1 - d.z0 + 1) * CELL_AREA).toFixed(1)} m²`);
+    setHud(`${S.tool2d === 'cut' ? 'Cut' : S.tool2d === 'slab' ? 'Slab' : 'Room'} ${m(d.x1 - d.x0 + 1)} × ${m(d.z1 - d.z0 + 1)} m · ${((d.x1 - d.x0 + 1) * (d.z1 - d.z0 + 1) * CELL_AREA).toFixed(1)} m²`);
   } else {
     const c = planCellAt(e, painting);
     planHover = c;
@@ -781,6 +916,13 @@ planCanvas.addEventListener('pointermove', (e) => {
   renderPlan();
 });
 planCanvas.addEventListener('pointerup', () => {
+  if (planDrag && (S.tool2d === 'cut' || S.tool2d === 'slab')) {
+    const d = normRect(planDrag);
+    planDrag = null;
+    areaEdit(d, S.tool2d);
+    setHud('');
+    return;
+  }
   if (planDrag) {
     const d = normRect(planDrag);
     planDrag = null;
@@ -826,16 +968,6 @@ function listOpenings() {
   return out;
 }
 
-// Marks grouped by type and size, numbered like the schedule (D1, D2, W1 …).
-const sizeKey = (type, w, h, sill) => `${type}|${w}|${h}|${sill}`;
-function openingMarks(openings) {
-  const keys = [...new Set(openings.map((o) => sizeKey(o.type, o.size.w, o.size.h, o.size.sill)))]
-    .map((k) => k.split('|')).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0) || a[1] - b[1] || a[2] - b[2] || a[3] - b[3]);
-  const n = { door: 0, window: 0 }, mark = {};
-  for (const k of keys) mark[k.join('|')] = `${k[0] === 'door' ? 'D' : 'W'}${++n[k[0]]}`;
-  return openings.map((o) => mark[sizeKey(o.type, o.size.w, o.size.h, o.size.sill)]);
-}
-
 const storeyName = (n) => (n === 1 ? 'G' : `G+${n - 1}`);
 
 // Door/window tool: click an opening to select it, or a wall to add one.
@@ -846,6 +978,7 @@ function openingClick([x, z]) {
   } else if (isWallish(x, z)) {
     pushHistory();
     const op = placeOpening(x, z, S.tool2d);
+    if (op && S.newSpec[S.tool2d]) S.openingSpecs[specKey(op)] = S.newSpec[S.tool2d];
     if (op) selectOpening(findOpening(...op.cells[0]));
     onModelChanged();
   } else {
@@ -900,7 +1033,7 @@ function renderRooms() {
     input.value = r.name;
     input.disabled = !!S.locked;
     input.addEventListener('focus', () => { S.selectedRoom = r.id; markSelected(); renderPlan(); });
-    input.addEventListener('input', () => { r.name = input.value || 'Room'; renderPlan(); save(); });
+    input.addEventListener('input', () => { r.name = input.value || 'Room'; renderPlan(); save(); scheduleEstimate(); renderRoomFinish(); });
     li.querySelector('.del').addEventListener('click', () => {
       if (!editable()) return;
       pushHistory();
@@ -912,10 +1045,72 @@ function renderRooms() {
   }
   $('roomEmpty').hidden = S.rooms.length > 0;
   $('roomTotal').textContent = S.rooms.length ? `· ${total.toFixed(1)} m²` : '';
+  renderRoomFinish();
 }
 function markSelected() {
   for (const li of $('roomList').children) li.classList.toggle('selected', li.dataset.room === S.selectedRoom);
+  renderRoomFinish();
 }
+
+// ── Room finishes (per room, overriding the room type's defaults) ──
+let FINISHES = null;   // catalogue from GET /rates
+function detectRoomType(name) {
+  const n = String(name || '').toLowerCase();
+  for (const [k, t] of Object.entries(FINISHES?.room_types || {})) {
+    if ((t.words || []).some((w) => n.includes(w))) return k;
+  }
+  return 'other';
+}
+const roomTypeOf = (r) => r.type || detectRoomType(r.name);
+const roomFinishOf = (r) => ({ ...(FINISHES?.room_types[roomTypeOf(r)]?.finish || {}), ...(r.finish || {}) });
+
+function renderRoomFinish() {
+  const r = S.rooms.find((x) => x.id === S.selectedRoom);
+  updateToolSections();
+  const box = $('roomFinish');
+  if (!r || !FINISHES) { box.innerHTML = ''; return; }
+  $('rfName').textContent = `· ${r.name}`;
+  const typeKey = roomTypeOf(r);
+  const def = FINISHES.room_types[typeKey].finish;
+  const own = r.finish || {};
+  const opt = (map, cur, defKey) => `<option value="">Default — ${esc(map[defKey])}</option>`
+    + Object.entries(map).map(([k, l]) => `<option value="${k}" ${cur === k ? 'selected' : ''}>${esc(l)}</option>`).join('');
+  const sched = S.estimate?.finish_schedule?.find((f) => f.floor === S.floor && f.name === r.name);
+  box.innerHTML = `
+    <label class="wide">Room type
+      <select data-k="type"><option value="">Auto — ${esc(FINISHES.room_types[detectRoomType(r.name)].label)}</option>
+      ${Object.entries(FINISHES.room_types).map(([k, t]) => `<option value="${k}" ${r.type === k ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select></label>
+    <label>Flooring<select data-k="floor">${opt(FINISHES.floors, own.floor, def.floor)}</select></label>
+    <label>Skirting<select data-k="skirting">
+      <option value="">Default — ${def.skirting ? 'yes' : 'no'}</option>
+      <option value="yes" ${own.skirting === true ? 'selected' : ''}>Yes</option><option value="no" ${own.skirting === false ? 'selected' : ''}>No</option></select></label>
+    <label>Wall tiles (dado)<select data-k="dado">
+      <option value="">Default — ${def.dado ? def.dado + ' m' : 'none'}</option>
+      ${FINISHES.dado_heights.map((h) => `<option value="${h}" ${own.dado === h ? 'selected' : ''}>${h ? h + ' m high' : 'None'}</option>`).join('')}</select></label>
+    <label>Paint<select data-k="paint">${opt(FINISHES.paints, own.paint, def.paint)}</select></label>
+    <label class="wide">Ceiling<select data-k="ceiling">${opt(FINISHES.ceilings, own.ceiling, def.ceiling)}</select></label>
+    ${sched ? `<div class="cost">${sched.area_m2} m² carpet · ${esc(sched.flooring)}${sched.dado_m ? `, ${sched.dado_m} m wall tiles` : ''}
+      · finishes ≈ <b>₹${inr0.format(sched.amount)}</b></div>` : ''}`;
+  box.querySelectorAll('select').forEach((sel) => {
+    sel.disabled = !!S.locked;
+    sel.addEventListener('change', () => {
+      if (!editable()) { renderRoomFinish(); return; }
+      pushHistory();
+      const k = sel.dataset.k, v = sel.value;
+      if (k === 'type') {
+        if (v) r.type = v; else delete r.type;
+      } else {
+        const f = { ...(r.finish || {}) };
+        if (v === '') delete f[k];
+        else f[k] = k === 'skirting' ? v === 'yes' : k === 'dado' ? Number(v) : v;
+        if (Object.keys(f).length) r.finish = f; else delete r.finish;
+      }
+      save(); scheduleEstimate(); renderRoomFinish();
+    });
+  });
+}
+
+
 
 // ============================================================
 // ESTIMATE (detailed, from estimator.py)
@@ -930,14 +1125,25 @@ function scheduleEstimate() {
   estimateTimer = setTimeout(refreshEstimate, 300);
 }
 
-const voxelList = () => [...S.voxels].map(([k, t]) => [...parse(k), t]);
+const voxelList = (vox = S.voxels) => [...vox].map(([k, t]) => [...parse(k), t]);
+// What the estimator needs to know about a room.
+const roomPayload = (r) => ({
+  name: r.name, x0: r.x0, z0: r.z0, x1: r.x1, z1: r.z1,
+  ...(r.type ? { type: r.type } : {}), ...(r.finish ? { finish: r.finish } : {}),
+});
 
 async function refreshEstimate() {
   const seq = ++estimateSeq;
-  if (!S.voxels.size) { S.estimate = null; renderEstimate(); return null; }
+  if (S.floors.some((fl) => !fl.voxels.size)) {
+    S.estimate = null; renderEstimate();
+    $('estimateError').hidden = false;
+    $('estimateError').textContent = 'A floor is empty — add walls to every floor, or reduce the number of floors.';
+    return null;
+  }
   const body = {
-    voxels: voxelList(), rooms: S.rooms.map((r) => r.name), rates: S.rates,
-    options: { storeys: S.storeys, internal_wall: S.internalWall },
+    floors: S.floors.map((fl) => ({ voxels: voxelList(fl.voxels), rooms: fl.rooms.map(roomPayload) })),
+    opening_specs: S.openingSpecs, rates: S.rates,
+    options: { internal_wall: S.internalWall },
   };
   const st = $('stateSelect').value;
   const budget = parseFloat($('budget').value);
@@ -971,11 +1177,6 @@ function renderCounts() {
 
 const unitFmt = (n, unit) => `${qty.format(n)} ${unit}`;
 
-// D1, D2… for doors and W1, W2… for windows.
-function scheduleMarks(schedule) {
-  const n = { door: 0, window: 0 };
-  return schedule.map((o) => `${o.type === 'door' ? 'D' : 'W'}${++n[o.type]}`);
-}
 
 function renderEstimate() {
   const e = S.estimate;
@@ -1014,12 +1215,27 @@ function renderEstimate() {
   $('stageBody').innerHTML = e.stages.map((st, i) =>
     `<tr><td>${i + 1}. ${esc(st.stage)}</td><td class="num">${st.percent}%</td><td class="num">₹${inr0.format(st.amount)}</td></tr>`).join('');
 
-  $('scheduleTable').innerHTML = e.schedule.length
-    ? `<thead><tr><th>Mark</th><th class="num">W × H (m)</th><th class="num">Sill</th><th class="num">Nos/floor</th></tr></thead><tbody>`
-      + e.schedule.map((o, i) => `<tr><td>${scheduleMarks(e.schedule)[i]} · ${o.type}</td>
+  const here = e.schedule.filter((o) => o.per_floor[S.floor] > 0);
+  $('schedFloor').textContent = S.storeys > 1 ? `· ${FLOOR_NAMES[S.floor]}` : '';
+  $('scheduleTable').innerHTML = here.length
+    ? `<thead><tr><th>Mark · type</th><th class="num">W × H</th><th class="num">Sill</th><th class="num">Nos</th></tr></thead><tbody>`
+      + here.map((o) => `<tr><td><b>${o.mark}</b> · ${esc(o.spec_label)}</td>
         <td class="num">${o.width_m} × ${o.height_m}</td><td class="num">${o.type === 'door' ? '—' : o.sill_m}</td>
-        <td class="num">${o.count}</td></tr>`).join('') + '</tbody>'
-    : '<tbody><tr><td class="muted">No doors or windows yet.</td></tr></tbody>';
+        <td class="num">${o.per_floor[S.floor]}</td></tr>`).join('') + '</tbody>'
+    : '<tbody><tr><td class="muted">No doors or windows on this floor.</td></tr></tbody>';
+
+  const fsched = e.finish_schedule || [];
+  $('finishBody').innerHTML = fsched.length
+    ? S.floors.map((_, f) => {
+      const rows = fsched.filter((x) => x.floor === f);
+      if (!rows.length) return '';
+      return (S.storeys > 1 ? `<tr class="floor-head"><td colspan="2">${FLOOR_NAMES[f]}</td></tr>` : '')
+        + rows.map((x) => `<tr><td>${esc(x.name)}<div class="muted small">${esc(x.flooring)}${x.dado_m ? ` · ${x.dado_m} m tiles` : ''} · ${esc(x.paint)}${x.ceiling !== 'Plaster & paint' ? ' · ' + esc(x.ceiling) : ''}</div></td>
+          <td class="num">₹${inr0.format(x.amount)}</td></tr>`).join('');
+    }).join('')
+    : '<tr><td class="muted">Mark rooms on the 2D plan to get a finish schedule.</td></tr>';
+  renderRoomFinish();
+  renderPlan();
 
   const o = e.optimization;
   const box = $('optimizer');
@@ -1169,6 +1385,22 @@ function renderOpeningPanel() {
     ? `${fmtM(size.w)} wide × ${fmtM(size.h)} high${type === 'window' ? `, sill ${fmtM(size.sill)}, head ${fmtM(head)}` : ''}. Sizes snap to 0.3 m.`
     : `Click a wall to place it, or click an existing ${type} to edit it. Sizes snap to 0.3 m.`;
   $('opRemove').hidden = !sel;
+  const specs = (type === 'door' ? FINISHES?.doors : FINISHES?.windows) || {};
+  const resolved = sel ? openingInfo(sel) : null;
+  const cur = sel ? (S.openingSpecs[specKey(sel)] || '') : S.newSpec[type];
+  $('opType').innerHTML = `<option value="">Automatic${resolved && !S.openingSpecs[specKey(sel)] ? ` — ${esc(resolved.spec_label)}` : ''}</option>`
+    + Object.entries(specs).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('');
+  $('opType').value = cur;
+  $('opType').disabled = !!S.locked;
+}
+function onOpeningTypeChange() {
+  const type = S.tool2d, v = $('opType').value;
+  const sel = S.selectedOpening && S.selectedOpening.type === type ? S.selectedOpening : null;
+  if (!sel) { S.newSpec[type] = v; return; }
+  if (!editable()) { renderOpeningPanel(); return; }
+  pushHistory();
+  if (v) S.openingSpecs[specKey(sel)] = v; else delete S.openingSpecs[specKey(sel)];
+  save(); scheduleEstimate();
 }
 function onOpeningSizeChange() {
   if (!editable()) { renderOpeningPanel(); return; }
@@ -1254,7 +1486,8 @@ function titleBlock(doc, x, y, w, h) {
   const dash = (v) => (v ? t(v) : '-');
   const cells = [
     ['Project', info.name || projectName()], ['Client', info.client], ['Site', [info.site_address, info.plot_no].filter(Boolean).join(', ')],
-    ['Drawing', S.storeys > 1 ? 'Typical floor plan' : 'Floor plan'], ['Drawing no.', info.drawing_no || info.project_code],
+    ['Drawing', `${FLOOR_NAMES[S.floor]} plan`],
+    ['Drawing no.', (info.drawing_no || info.project_code) ? `${info.drawing_no || info.project_code}-${FLOOR_SHORT[S.floor]}` : ''],
     ['Rev / status', info.rev ? `Rev ${info.rev}${info.dirty ? ' (unsaved)' : ''} - ${info.status}` : 'Local draft'],
     ['Architect', info.architect], ['Structural engineer', info.engineer], ['Prepared by', info.prepared_by],
     ['Checked by', info.checked_by], ['Approved by', info.approved_by],
@@ -1272,10 +1505,20 @@ function titleBlock(doc, x, y, w, h) {
   });
 }
 
+// One drawing sheet per floor. Switches the active floor while drawing it.
+function addPlanPages(doc, { first = false } = {}) {
+  const keep = S.floor;
+  S.floors.forEach((_, f) => {
+    S.floor = f;
+    addPlanPage(doc, { first: first && f === 0 });
+  });
+  S.floor = keep;
+}
+
 function addPlanPage(doc, { first = false } = {}) {
   if (!first) doc.addPage('a4', 'landscape');
   const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight();
-  const top = pdfHeader(doc, S.storeys > 1 ? `Typical Floor Plan (${storeyName(S.storeys)}, all floors alike)` : '2D Floor Plan');
+  const top = pdfHeader(doc, `${FLOOR_NAMES[S.floor]} Plan${S.storeys > 1 ? ` (${storeyName(S.storeys)})` : ''}`);
 
   const strip = 20;                                    // title block height (mm)
   const imgWmm = W * 0.64, imgHmm = H - top - 16 - strip - 3;
@@ -1306,15 +1549,15 @@ function addPlanPage(doc, { first = false } = {}) {
     columnStyles: { 0: { cellWidth: 7 }, 3: { halign: 'right' }, 4: { halign: 'right' } },
   });
 
-  const sched = S.estimate?.schedule || [];
+  const sched = (S.estimate?.schedule || []).filter((o) => o.per_floor[S.floor] > 0);
   let y = doc.lastAutoTable.finalY + 7;
   if (sched.length) {
     doc.setFont('helvetica', 'bold'); doc.setFontSize(11);
     doc.text('Door & window schedule', left, y);
     doc.autoTable({
       startY: y + 3, margin: { left, right: 14 },
-      head: [['Mark', 'Type', 'W x H (m)', 'Sill (m)', 'Nos']],
-      body: sched.map((o, i) => [scheduleMarks(sched)[i], o.type, `${o.width_m} x ${o.height_m}`, o.type === 'door' ? '-' : o.sill_m, o.count]),
+      head: [['Mark', 'Type', 'W x H (m)', 'Sill', 'Nos']],
+      body: sched.map((o) => [o.mark, t(o.spec_label), `${o.width_m} x ${o.height_m}`, o.type === 'door' ? '-' : o.sill_m, o.per_floor[S.floor]]),
       theme: 'grid', styles: { fontSize: 8.5, cellPadding: 1.6 }, headStyles: { fillColor: [31, 35, 40] },
       columnStyles: { 3: { halign: 'right' } },
     });
@@ -1334,11 +1577,14 @@ function addPlanPage(doc, { first = false } = {}) {
     columnStyles: { 0: { textColor: 110 } },
   });
 
-  y = doc.lastAutoTable.finalY + 6;
+  // Colour key: below the tables, but never over the title block.
+  y = Math.min(doc.lastAutoTable.finalY + 6, H - 12 - strip - 4);
   const key = [['Wall', [43, 43, 43]], ['Window', [127, 196, 232]], ['Door', [243, 227, 207]], ['Floor', [239, 233, 223]]];
   doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5);
+  doc.setFillColor(255, 255, 255);
+  doc.rect(left - 1, y - 5, W - 14 - left + 1, 7, 'F');
   key.forEach(([label, col], i) => {
-    const xx = left + i * 22;
+    const xx = left + i * 20;
     doc.setFillColor(...col); doc.setDrawColor(120);
     doc.rect(xx, y - 3, 4, 4, 'FD');
     doc.text(label, xx + 6, y);
@@ -1350,7 +1596,7 @@ async function exportPlanPdf() {
   clearTimeout(estimateTimer);
   await refreshEstimate();
   const doc = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'landscape' });
-  addPlanPage(doc, { first: true });
+  addPlanPages(doc, { first: true });
   pdfFooters(doc);
   doc.save(`${slug()}-floor-plan.pdf`);
 }
@@ -1380,7 +1626,7 @@ async function exportBoqPdf() {
           'Revision', t(`Rev ${hub.info().rev}${hub.info().dirty ? ' + unsaved changes' : ''} - ${hub.info().status}`)],
       ] : [['Status', 'Local draft (not shared with a team)', '', '']]),
       ['Footprint', `${m(S.nx)} x ${m(S.nz)} m`, 'Floors', `${storeyName(s.storeys)}, ${m(S.ny)} m walls`],
-      ['Built-up area', `${s.built_up_m2} m2 (${inr0.format(s.built_up_sqft)} sq ft)`, 'Rooms per floor', String(S.rooms.length)],
+      ['Built-up area', `${s.built_up_m2} m2 (${inr0.format(s.built_up_sqft)} sq ft)`, 'Rooms', String(S.floors.reduce((a, fl) => a + fl.rooms.length, 0))],
       ['Structure', `RCC frame, ${e.geometry.columns} columns`, 'Inner walls', `${Math.round(S.internalWall * 1000)} mm`],
       ['Cost per sq ft', rs(s.cost_per_sqft), 'Typical range', `Rs. ${inr0.format(s.benchmark_per_sqft.low)} - ${inr0.format(s.benchmark_per_sqft.high)}`],
     ],
@@ -1430,14 +1676,25 @@ async function exportBoqPdf() {
     columnStyles: { 0: { cellWidth: 8 }, 2: { halign: 'right' }, 4: { halign: 'right' } },
   });
 
+  if (e.finish_schedule?.length) {
+    y = sectionTitle(doc, 'Room finish schedule', doc.lastAutoTable.finalY + 8);
+    doc.autoTable({
+      ...tbl, startY: y + 2, styles: { fontSize: 7.8, cellPadding: 1.5 },
+      head: [['Floor', 'Room', 'Type', 'Area m2', 'Flooring', 'Skirting', 'Wall tiles', 'Paint', 'Ceiling', 'Amount (Rs.)']],
+      body: e.finish_schedule.map((x) => [FLOOR_SHORT[x.floor], t(x.name), t(x.type_label), x.area_m2, t(x.flooring),
+        x.skirting ? 'Yes' : '-', x.dado_m ? `${x.dado_m} m` : '-', t(x.paint), t(x.ceiling), inr.format(x.amount)]),
+      columnStyles: { 3: { halign: 'right' }, 9: { halign: 'right' } },
+    });
+  }
+
   if (e.schedule.length) {
     y = sectionTitle(doc, 'Door & window schedule', doc.lastAutoTable.finalY + 8);
     doc.autoTable({
       ...tbl, startY: y + 2,
-      head: [['Mark', 'Type', 'Width (m)', 'Height (m)', 'Sill (m)', 'Nos per floor', 'Total nos']],
-      body: e.schedule.map((x, i) => [scheduleMarks(e.schedule)[i], x.type, x.width_m, x.height_m,
-        x.type === 'door' ? '-' : x.sill_m, x.count, x.count * s.storeys]),
-      columnStyles: { 2: { halign: 'right' }, 3: { halign: 'right' }, 4: { halign: 'right' }, 5: { halign: 'right' }, 6: { halign: 'right' } },
+      head: [['Mark', 'Type', 'W (m)', 'H (m)', 'Sill (m)', ...S.floors.map((_, f) => FLOOR_SHORT[f]), 'Total']],
+      body: e.schedule.map((x) => [x.mark, t(x.spec_label), x.width_m, x.height_m,
+        x.type === 'door' ? '-' : x.sill_m, ...x.per_floor, x.count]),
+      columnStyles: { 2: { halign: 'right' }, 3: { halign: 'right' }, 4: { halign: 'right' } },
     });
   }
 
@@ -1498,7 +1755,7 @@ async function exportBoqPdf() {
     styles: { fontSize: 9, cellPadding: 4 }, columnStyles: { 0: { cellWidth: 32, textColor: 110 } },
   });
 
-  addPlanPage(doc);
+  addPlanPages(doc);
   pdfFooters(doc);
   doc.save(`${slug()}-bill-of-quantities.pdf`);
 }
@@ -1530,9 +1787,15 @@ async function exportCsv() {
   add('Material', 'Quantity', 'Unit', 'Rate (Rs)', 'Amount (Rs)');
   for (const m of e.materials) add(m.name, m.quantity, m.unit, m.rate, m.amount);
   add();
-  add('DOOR & WINDOW SCHEDULE (per floor)');
-  add('Mark', 'Type', 'Width (m)', 'Height (m)', 'Sill (m)', 'Nos');
-  e.schedule.forEach((o, i) => add(scheduleMarks(e.schedule)[i], o.type, o.width_m, o.height_m, o.sill_m, o.count));
+  add('ROOM FINISH SCHEDULE');
+  add('Floor', 'Room', 'Type', 'Area (m2)', 'Flooring', 'Skirting', 'Wall tiles (m)', 'Paint', 'Ceiling', 'Amount (Rs)');
+  for (const x of e.finish_schedule || []) {
+    add(FLOOR_NAMES[x.floor], x.name, x.type_label, x.area_m2, x.flooring, x.skirting ? 'Yes' : 'No', x.dado_m, x.paint, x.ceiling, x.amount);
+  }
+  add();
+  add('DOOR & WINDOW SCHEDULE');
+  add('Mark', 'Type', 'Width (m)', 'Height (m)', 'Sill (m)', ...S.floors.map((_, f) => FLOOR_NAMES[f]), 'Total');
+  e.schedule.forEach((o) => add(o.mark, o.spec_label, o.width_m, o.height_m, o.sill_m, ...o.per_floor, o.count));
   add();
   add('PAYMENT SCHEDULE');
   add('Stage', 'Percent', 'Amount (Rs)', 'Cumulative (Rs)');
@@ -1559,7 +1822,8 @@ async function exportCsv() {
 function projectData() {
   return {
     app: 'ArchiTech', version: 1, name: projectName(),
-    nx: S.nx, nz: S.nz, ny: S.ny, v: [...S.voxels], rooms: S.rooms,
+    nx: S.nx, nz: S.nz, ny: S.ny,
+    floors: S.floors.map((fl) => ({ v: [...fl.voxels], rooms: fl.rooms })), openingSpecs: S.openingSpecs,
     state: $('stateSelect').value, budget: $('budget').value, rates: S.rates,
     storeys: S.storeys, internalWall: S.internalWall, openingSize: S.openingSize,
   };
@@ -1573,18 +1837,29 @@ function saveProjectFile() {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 function applyProject(d) {
-  if (!d || !Array.isArray(d.v) || !(d.nx > 0 && d.nz > 0 && d.ny > 0)) throw new Error('Not an ArchiTech project file.');
+  const perFloor = Array.isArray(d?.floors) && d.floors.length;
+  if (!d || !(perFloor || Array.isArray(d.v)) || !(d.nx > 0 && d.nz > 0 && d.ny > 0)) throw new Error('Not an ArchiTech project file.');
   const ok = new Set(TYPES);
   S.nx = clamp(d.nx | 0, 4, MAX_XZ); S.nz = clamp(d.nz | 0, 4, MAX_XZ); S.ny = clamp(d.ny | 0, 3, MAX_Y);
-  S.voxels = new Map(d.v.filter(([k, ty]) => typeof k === 'string' && ok.has(ty) && inBounds(...parse(k))));
-  S.rooms = Array.isArray(d.rooms) ? d.rooms.filter((r) => r && typeof r.name === 'string'
-    && ['x0', 'z0', 'x1', 'z1'].every((k) => Number.isInteger(r[k]))) : [];
+  const cleanVoxels = (v) => new Map((Array.isArray(v) ? v : []).filter(([k, ty]) => typeof k === 'string' && ok.has(ty) && inBounds(...parse(k))));
+  const cleanRooms = (rooms) => (Array.isArray(rooms) ? rooms : []).filter((r) => r && typeof r.name === 'string'
+    && ['x0', 'z0', 'x1', 'z1'].every((k) => Number.isInteger(r[k])));
+  if (perFloor) {
+    S.floors = d.floors.slice(0, 4).map((fl) => ({ voxels: cleanVoxels(fl.v), rooms: cleanRooms(fl.rooms) }));
+  } else {
+    // Older files: one typical floor repeated `storeys` times.
+    const base = { voxels: cleanVoxels(d.v), rooms: cleanRooms(d.rooms) };
+    S.floors = [base];
+    for (let i = 1; i < clamp(parseInt(d.storeys, 10) || 1, 1, 4); i++) S.floors.push(copyFloor(base));
+  }
+  S.floor = 0;
+  S.openingSpecs = d.openingSpecs && typeof d.openingSpecs === 'object'
+    ? Object.fromEntries(Object.entries(d.openingSpecs).filter(([k, v]) => /^\d\|\d+,\d+$/.test(k) && typeof v === 'string')) : {};
   const validRate = (k, v) => k in DEFAULT_RATES && (
     (typeof v === 'number' && v >= 0)
     || (v && typeof v.rate === 'number' && v.rate >= 0 && (RATE_UNITS[k] || []).some((u) => u.unit === v.unit)));
   S.rates = d.rates && typeof d.rates === 'object'
     ? Object.fromEntries(Object.entries(d.rates).filter(([k, v]) => validRate(k, v))) : {};
-  S.storeys = clamp(parseInt(d.storeys, 10) || 1, 1, 4);
   S.internalWall = d.internalWall === 0.23 ? 0.23 : 0.115;
   if (d.openingSize?.door && d.openingSize?.window) {
     S.openingSize = { door: fitSize('door', d.openingSize.door), window: fitSize('window', d.openingSize.window) };
@@ -1623,6 +1898,7 @@ function syncControls() {
   $('dimW').value = m(S.nz);
   $('dimH').value = m(S.ny);
   $('storeys').value = String(S.storeys);
+  syncFloorPicker();
   $('internalWall').value = String(S.internalWall);
   const cut = $('cutLevel');
   cut.max = totalLevels();
@@ -1648,7 +1924,8 @@ function setView(v) {
 // Left-panel sections follow the view, and some only show for one plan tool.
 function updateToolSections() {
   document.querySelectorAll('.panel.left section[data-view]').forEach((sec) => {
-    sec.hidden = sec.dataset.view !== S.view || (sec.dataset.toolOnly && sec.dataset.toolOnly !== S.tool2d);
+    sec.hidden = sec.dataset.view !== S.view || (sec.dataset.toolOnly && sec.dataset.toolOnly !== S.tool2d)
+      || (sec.dataset.needsRoom && !S.rooms.some((r) => r.id === S.selectedRoom));
   });
   if (S.view === '2d' && S.tool2d === 'comment') hub?.renderCommentPanel();
 }
@@ -1675,6 +1952,8 @@ const TOOL2D_HINTS = {
   door: 'Click a wall to add a door, or click a door to change its size.',
   window: 'Click a wall to add a window, or click a window to change its size.',
   erase: 'Click or drag to remove walls, doors and windows.',
+  cut: 'Drag a rectangle to remove everything in it on this floor — floor, walls and roof — e.g. for a terrace or setback. Then draw new walls.',
+  slab: 'Drag a rectangle to add floor and roof slab on this floor — e.g. a balcony or an extension. Then add walls or a railing.',
   comment: 'Click the plan to pin a review comment for your team.',
 };
 
@@ -1711,6 +1990,7 @@ function initUI() {
   seg('tool2d', (t) => setTool2d(t));
   $('tool2dHint').textContent = TOOL2D_HINTS[S.tool2d];
   for (const id of ['opW', 'opH', 'opSill']) $(id).addEventListener('change', onOpeningSizeChange);
+  $('opType').addEventListener('change', onOpeningTypeChange);
   $('opRemove').addEventListener('click', () => {
     if (!S.selectedOpening || !editable()) return;
     pushHistory();
@@ -1724,11 +2004,12 @@ function initUI() {
   $('projectChip').addEventListener('click', () => setView('hub'));
   $('storeys').addEventListener('change', (e) => {
     if (!editable()) { syncControls(); return; }
-    S.storeys = clamp(parseInt(e.target.value, 10) || 1, 1, 4);
-    S.cutLevel = totalLevels();
+    if (!setStoreys(parseInt(e.target.value, 10) || 1)) return;
     syncControls();
     onModelChanged({ refit: true });
   });
+  $('floorSel').addEventListener('change', (e) => setFloor(+e.target.value));
+  $('copyFloorBtn').addEventListener('click', copyFloorBelow);
   $('internalWall').addEventListener('change', (e) => {
     if (!editable()) { syncControls(); return; } S.internalWall = +e.target.value; scheduleEstimate(); save(); });
   $('csvBtn').addEventListener('click', exportCsv);
@@ -1812,7 +2093,7 @@ async function loadStates(selected) {
 async function loadRates() {
   try {
     const d = await (await fetch('/rates')).json();
-    DEFAULT_RATES = d.rates; RATE_UNITS = d.units || {}; PRESETS = d.presets || {};
+    DEFAULT_RATES = d.rates; RATE_UNITS = d.units || {}; PRESETS = d.presets || {}; FINISHES = d.finishes || null;
   } catch { DEFAULT_RATES = {}; }
 }
 
@@ -1827,6 +2108,8 @@ hub = initHub({
   redrawPlan: () => renderPlan(),
   showHub: () => setView('hub'),
   showPlan: () => { setView('2d'); },
+  getFloor: () => S.floor,
+  setFloor: (f) => setFloor(f),
 });
 const saved = load();
 await Promise.all([loadStates(saved?.state), loadRates()]);
@@ -1840,5 +2123,5 @@ if (!restored) {
   resize3d();
   generate(9, 7.5, 3);
 }
-await hub.boot();
+await hub.boot({ restored });
 

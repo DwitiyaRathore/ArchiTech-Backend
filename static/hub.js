@@ -352,7 +352,7 @@ export function initHub(app) {
     const n = H.comments.indexOf(c) + 1;
     return `<li class="${c.status === 'Resolved' ? 'done' : ''} ${H.selectedComment === c.id ? 'sel' : ''}" data-comment="${c.id}">
       <div><span class="pin-no">${n}</span><b>${esc(c.author)}</b>${c.assignee ? ` → ${esc(c.assignee)}` : ''}
-        <span class="muted small">· Rev ${c.rev} · ${when(c.created_at)}</span></div>
+        <span class="muted small">· Rev ${c.rev}${c.floor ? ` · floor ${c.floor}` : ''} · ${when(c.created_at)}</span></div>
       <p>${esc(c.text)}</p>
       <div class="row">${c.status === 'Open'
         ? `<button class="btn small" data-action="resolve" data-id="${c.id}">Resolve</button>`
@@ -462,7 +462,13 @@ export function initHub(app) {
         H.comments = (await api(`/api/projects/${H.project.id}/comments/${id}`, { method: 'PATCH', body: { author: H.me, status: 'Open' } })).comments;
         await refreshDetails();
       }),
-      showPin: () => { H.selectedComment = +id; app.showPlan(); app.redrawPlan(); },
+      showPin: () => {
+        H.selectedComment = +id;
+        const c = H.comments.find((x) => x.id === +id);
+        app.showPlan();
+        if (c) app.setFloor(c.floor || 0);
+        app.redrawPlan();
+      },
     };
     actions[b.dataset.action]?.();
   });
@@ -514,7 +520,7 @@ export function initHub(app) {
 
   // ── public hooks used by app.js ──
   const hub = {
-    async boot() {
+    async boot({ restored = true } = {}) {
       const saved = recall();
       H.me = saved.me || ''; H.start = saved.start || H.start; H.pace = PACE[saved.pace] ? saved.pace : 'normal';
       try {
@@ -522,10 +528,16 @@ export function initHub(app) {
         await refreshProjects();
         if (saved.pid && H.projects.some((p) => p.id === saved.pid)) {
           // Keep the local autosave (it may hold unsaved edits) but reconnect to the project.
-          await openProject(saved.pid, { keepLocal: true });
-          H.baseRev = saved.baseRev || H.project.latest_rev;
-          H.dirty = !!saved.dirty;
-          if (H.baseRev < H.project.latest_rev && !H.dirty) await openProject(saved.pid);
+          if (!restored) {
+            // The browser copy could not be read: load the project from the server instead.
+            await openProject(saved.pid);
+          } else {
+            await openProject(saved.pid, { keepLocal: true });
+            H.baseRev = saved.baseRev || H.project.latest_rev;
+            H.dirty = !!saved.dirty;
+            if (H.baseRev < H.project.latest_rev && !H.dirty) await openProject(saved.pid);
+            remember();
+          }
         }
       } catch (e) { H.error = `Team workspace unavailable: ${e.message}`; }
       syncChrome(); render();
@@ -542,7 +554,7 @@ export function initHub(app) {
     async planClick(x, z) {
       if (!H.project) { alert('Comments are shared with your team, so they need a team project. Create one in the Project tab first.'); return; }
       if (!needMe()) return;
-      const hit = H.comments.find((c) => c.x != null && Math.abs(c.x - x) <= 1 && Math.abs(c.z - z) <= 1);
+      const hit = H.comments.find((c) => c.x != null && (c.floor || 0) === app.getFloor() && Math.abs(c.x - x) <= 1 && Math.abs(c.z - z) <= 1);
       if (hit) { H.selectedComment = hit.id; app.redrawPlan(); renderCommentForm(); return; }
       H.pendingPin = [x, z]; H.selectedComment = null;
       app.redrawPlan(); renderCommentForm();
@@ -582,7 +594,7 @@ export function initHub(app) {
       run(async () => {
         const c = await api(`/api/projects/${H.project.id}/comments`, {
           method: 'POST', body: { author: H.me, text: f.elements.text.value, assignee: f.elements.assignee.value,
-            rev: H.baseRev, x: H.pendingPin[0], z: H.pendingPin[1] },
+            rev: H.baseRev, x: H.pendingPin[0], z: H.pendingPin[1], floor: app.getFloor() },
         });
         H.pendingPin = null; H.selectedComment = c.id;
         await refreshDetails();
