@@ -500,25 +500,26 @@ ROOM_KEYS = ("name", "type", "x0", "z0", "x1", "z1", "finish")
 def model_floors(data):
     """[(blocks, rooms)] for a saved project, old (one typical floor) or new (per floor) format."""
     if isinstance(data.get("floors"), list):
-        return [(f.get("v", []), f.get("rooms", [])) for f in data["floors"] if isinstance(f, dict)]
+        return [(f.get("v", []), f.get("rooms", []), f.get("stairs", [])) for f in data["floors"] if isinstance(f, dict)]
     storeys = data.get("storeys", 1) if isinstance(data.get("storeys"), int) else 1
-    return [(data.get("v", []), data.get("rooms", []))] * max(1, min(storeys, 4))
+    return [(data.get("v", []), data.get("rooms", []), [])] * max(1, min(storeys, 4))
 
 
 def project_estimate(data):
     """Runs the detailed estimate for a saved project model."""
     floors = []
     total = 0
-    for v, rooms in model_floors(data):
+    for v, rooms, stairs in model_floors(data):
         blocks = _parse_blocks(v)
         total += len(blocks)
-        floors.append({"voxels": blocks, "rooms": [{k: r[k] for k in ROOM_KEYS if k in r}
-                                                   for r in rooms if isinstance(r, dict)]})
+        floors.append({"voxels": blocks,
+                       "rooms": [{k: r[k] for k in ROOM_KEYS if k in r} for r in rooms if isinstance(r, dict)],
+                       "stairs": [{k: st.get(k) for k in ("x0", "z0", "x1", "z1")} for st in stairs if isinstance(st, dict)]})
     if total > MAX_VOXELS:
         raise store.StoreError(f"Too many blocks (max {MAX_VOXELS}).")
     if not floors or not all(f["voxels"] for f in floors):
         raise store.StoreError("The model is empty.")
-    options = {"internal_wall": data.get("internalWall", 0.115)}
+    options = {"internal_wall": data.get("internalWall", 0.115), "edge": data.get("edge", "parapet")}
     rates = data.get("rates") or None
     specs = data.get("openingSpecs") or None
     error = validate_detailed_request(None, rates, options, floors, specs)
@@ -634,10 +635,10 @@ def api_compare(pid):
                           "diff": round((y["quantity"] if y else 0) - (x["quantity"] if x else 0), 2)})
 
     def blocks_of(d):
-        return {f"{i}|{k}": t for i, (v, _) in enumerate(model_floors(d)) for k, t in map(tuple, v)}
+        return {f"{i}|{k}": t for i, (v, _, _) in enumerate(model_floors(d)) for k, t in map(tuple, v)}
 
     def rooms_of(d):
-        return {r.get("id"): r for _, rooms in model_floors(d) for r in rooms if isinstance(r, dict)}
+        return {r.get("id"): r for _, rooms, _ in model_floors(d) for r in rooms if isinstance(r, dict)}
 
     va, vb = blocks_of(da), blocks_of(db)
     blocks = {"added": sum(1 for k in vb if k not in va), "removed": sum(1 for k in va if k not in vb),
@@ -650,7 +651,11 @@ def api_compare(pid):
     na, nb = len(model_floors(da)), len(model_floors(db))
     settings = [f"Floors: {na} → {nb}"] if na != nb else []
     settings += [f"{label}: {da.get(k)} → {db.get(k)}" for k, label in
-                 (("internalWall", "Inner walls"), ("state", "Region")) if da.get(k) != db.get(k)]
+                 (("internalWall", "Inner walls"), ("state", "Region"), ("edge", "Terrace edges"))
+                 if da.get(k) != db.get(k)]
+    sa_n = sum(len(st) for _, _, st in model_floors(da)); sb_n = sum(len(st) for _, _, st in model_floors(db))
+    if sa_n != sb_n:
+        settings.append(f"Staircases: {sa_n} → {sb_n}")
     refinished = [rb[i] for i in rb if i in ra_full and (ra_full[i].get("finish") != rb_full[i].get("finish")
                                                            or ra_full[i].get("type") != rb_full[i].get("type"))]
     if refinished:

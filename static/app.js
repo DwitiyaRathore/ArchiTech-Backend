@@ -38,7 +38,12 @@ const S = {
   nx: 30, nz: 25, ny: 10,           // grid: x = length, z = width, ny = wall levels
   // One entry per storey, each with its own layout in local coordinates
   // (y = 0 floor slab, walls from y = 1, ceiling/roof at ny + 1).
-  floors: [{ voxels: new Map(), rooms: [] }],   // rooms: {id, name, x0, z0, x1, z1, color, type?, finish?}
+  floors: [{ voxels: new Map(), rooms: [], stairs: [] }],   // rooms: {id, name, x0, z0, x1, z1, color, type?, finish?}
+  selectedStair: null,
+  drawMode: 'plan',                 // 2D view: plan | elevation | section
+  elevSide: 'front',
+  sectionZ: null,                   // plan row of section A–A (null = automatic)
+  edge: 'parapet',                  // terrace & balcony edges: parapet | ms | ss | glass
   floor: 0,                         // floor being edited
   openingSpecs: {},                 // "floor|x,z" → door/window type chosen by the user
   newSpec: { door: '', window: '' },// type for newly placed openings ('' = automatic)
@@ -197,11 +202,174 @@ function openingInfo(op, f = S.floor) {
   return S.estimate?.openings?.find((o) => `${o.floor}|${o.key}` === k) || null;
 }
 
+// ── Stairs ──────────────────────────────────────────────────
+// A dog-legged stair in a rectangle: two flights side by side along the
+// long side, with a landing at the far end. It rises from this floor to
+// the next, so the slab above it is cut out (the stairwell).
+const RISE_M = 0.15;
+function stairGeom(st) {
+  const w = st.x1 - st.x0 + 1, d = st.z1 - st.z0 + 1;
+  const alongX = w >= d;                              // flights run along the long side
+  const long = alongX ? w : d, short = alongX ? d : w;
+  const landing = Math.max(1, Math.round(short / 2));
+  const risers = Math.max(4, Math.round(((S.ny + 1) * VOXEL_M) / RISE_M));
+  const perFlight = Math.ceil(risers / 2);
+  return { alongX, long, short, landing, risers, perFlight, run: long - landing };
+}
+function stairWarnings(st) {
+  const g = stairGeom(st);
+  const out = [];
+  if (g.short * VOXEL_M < 1.8) out.push('narrow: each flight is under 0.9 m wide');
+  if (g.run * VOXEL_M / g.perFlight < 0.25) out.push(`steep: treads under 250 mm — make it at least ${m(Math.ceil(g.perFlight * 0.25 / VOXEL_M) + g.landing)} m long`);
+  return out;
+}
+// Cut (or restore) the slab over a stair: this floor's roof and the next floor's floor.
+function stairwell(st, f, cut) {
+  if (f >= S.storeys - 1) return;                      // top floor: stair leads to a covered terrace
+  for (let x = st.x0; x <= st.x1; x++) for (let z = st.z0; z <= st.z1; z++) {
+    if (cut) {
+      S.floors[f].voxels.delete(key(x, S.ny + 1, z));
+      S.floors[f + 1].voxels.delete(key(x, 0, z));
+    } else {
+      S.floors[f].voxels.set(key(x, S.ny + 1, z), 'roof');
+      S.floors[f + 1].voxels.set(key(x, 0, z), 'floor');
+    }
+  }
+}
+const stairAt = (x, z, f = S.floor) => (S.floors[f].stairs || []).find((st) => x >= st.x0 && x <= st.x1 && z >= st.z0 && z <= st.z1);
+function addStairs(d) {
+  const st = { id: uid(), x0: d.x0, z0: d.z0, x1: d.x1, z1: d.z1 };
+  if (st.x1 - st.x0 < 3 || st.z1 - st.z0 < 3) { setHud('Stairs need at least 1.2 × 1.2 m — drag a bigger rectangle (about 2.4 × 4.5 m is typical).'); return; }
+  pushHistory();
+  (S.floors[S.floor].stairs ||= []).push(st);
+  stairwell(st, S.floor, true);
+  S.selectedStair = st.id;
+  onModelChanged();
+  renderStairPanel();
+}
+// Every stair below the top floor opens the slab above it.
+function applyStairwells() {
+  S.floors.forEach((fl, f) => (fl.stairs || []).forEach((st) => stairwell(st, f, true)));
+}
+function removeStairs(id) {
+  const fl = S.floors[S.floor];
+  const st = (fl.stairs || []).find((x) => x.id === id);
+  if (!st || !editable()) return;
+  pushHistory();
+  stairwell(st, S.floor, false);
+  fl.stairs = fl.stairs.filter((x) => x.id !== id);
+  S.selectedStair = null;
+  onModelChanged();
+  renderStairPanel();
+}
+function renderStairPanel() {
+  const box = $('stairPanel');
+  box.hidden = S.tool2d !== 'stairs';
+  if (box.hidden) return;
+  const st = (S.floors[S.floor].stairs || []).find((x) => x.id === S.selectedStair);
+  if (!st) {
+    box.innerHTML = `<p class="note">Drag a rectangle where the staircase goes. A dog-legged stair for a ${m(S.ny + 1)} m floor height needs about 2.4 × 4.5 m.
+      ${S.floor < S.storeys - 1 ? 'The slab above it is cut out automatically.' : 'On the top floor it leads up to the terrace.'}</p>`;
+    return;
+  }
+  const g = stairGeom(st), warn = stairWarnings(st);
+  box.innerHTML = `<h3>Staircase ${m(st.x1 - st.x0 + 1)} × ${m(st.z1 - st.z0 + 1)} m</h3>
+    <p class="note">${g.risers} risers of about ${Math.round((S.ny + 1) * VOXEL_M / g.risers * 1000)} mm in two flights of ${g.perFlight},
+      treads about ${Math.round(g.run * VOXEL_M / g.perFlight * 1000)} mm, landing ${m(g.landing)} m.</p>
+    ${warn.length ? `<p class="error">Check: ${warn.map(esc).join('; ')}.</p>` : ''}
+    <button class="btn small" id="stairRemove">Remove staircase</button>`;
+  $('stairRemove').addEventListener('click', () => removeStairs(st.id));
+}
+
+// Plan symbol: outline, flight divider, landing, treads and an UP arrow.
+function drawStairs(ctx, st, X, Y, s, fs, { ghost = false, print = false } = {}) {
+  const g = stairGeom(st);
+  const x0 = X(st.x0), y0 = Y(st.z0), x1 = X(st.x1 + 1), y1 = Y(st.z1 + 1);
+  ctx.save();
+  ctx.lineWidth = fs;
+  ctx.strokeStyle = ghost ? 'rgba(60,60,60,.55)' : '#3b3b3b';
+  if (ghost) ctx.setLineDash([5 * fs, 4 * fs]);
+  ctx.fillStyle = ghost ? 'rgba(255,255,255,.4)' : '#f3f1ec';
+  ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+  ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+  if (ghost) {
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.moveTo(x1, y0); ctx.lineTo(x0, y1); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#555'; ctx.font = `600 ${11 * fs}px Inter, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('STAIR VOID', (x0 + x1) / 2, (y0 + y1) / 2);
+    ctx.restore();
+    return;
+  }
+  // along x: flights are the top and bottom halves, landing on the right; along z: left/right halves, landing at top
+  const L = (u) => (g.alongX ? x0 + u * s : y1 - u * s);          // position along the run, from the start end
+  const mid = g.alongX ? (y0 + y1) / 2 : (x0 + x1) / 2;
+  const landingStart = L(g.run);
+  ctx.beginPath();
+  if (g.alongX) { ctx.moveTo(x0, mid); ctx.lineTo(landingStart, mid); ctx.moveTo(landingStart, y0); ctx.lineTo(landingStart, y1); }
+  else { ctx.moveTo(mid, y1); ctx.lineTo(mid, landingStart); ctx.moveTo(x0, landingStart); ctx.lineTo(x1, landingStart); }
+  for (let i = 1; i < g.perFlight; i++) {
+    const p = L((g.run * i) / g.perFlight);
+    if (g.alongX) { ctx.moveTo(p, y0); ctx.lineTo(p, y1); } else { ctx.moveTo(x0, p); ctx.lineTo(x1, p); }
+  }
+  ctx.stroke();
+  // arrow: up the first flight, across the landing, back down the second
+  const a1 = g.alongX ? (y0 + mid) / 2 : (x0 + mid) / 2, a2 = g.alongX ? (mid + y1) / 2 : (mid + x1) / 2;
+  const endL = L(g.run + g.landing / 2);
+  const pts = g.alongX
+    ? [[L(0.5), a2], [endL, a2], [endL, a1], [L(0.5), a1]]
+    : [[a1, L(0.5)], [a1, endL], [a2, endL], [a2, L(0.5)]];
+  ctx.strokeStyle = '#c8572c'; ctx.lineWidth = 1.5 * fs;
+  ctx.beginPath(); ctx.moveTo(...pts[0]); pts.slice(1).forEach((p) => ctx.lineTo(...p)); ctx.stroke();
+  const [ex, ey] = pts[3], [px, py] = pts[2];
+  const ang = Math.atan2(ey - py, ex - px), hl = 6 * fs;
+  ctx.beginPath();
+  ctx.moveTo(ex, ey); ctx.lineTo(ex - hl * Math.cos(ang - 0.45), ey - hl * Math.sin(ang - 0.45));
+  ctx.moveTo(ex, ey); ctx.lineTo(ex - hl * Math.cos(ang + 0.45), ey - hl * Math.sin(ang + 0.45));
+  ctx.stroke();
+  ctx.fillStyle = '#c8572c'; ctx.font = `700 ${10 * fs}px Inter, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('UP', ...(g.alongX ? [L(1.2), a2] : [a1, L(1.2)]));
+  if (st.id === S.selectedStair && !print) { ctx.strokeStyle = '#c8572c'; ctx.lineWidth = 2.5; ctx.strokeRect(x0 - 2, y0 - 2, x1 - x0 + 4, y1 - y0 + 4); }
+  ctx.restore();
+}
+
+// 3D: solid stepped flights and a landing for every stair on every floor.
+const stairGroup = new THREE.Group();
+const stairMat = new THREE.MeshLambertMaterial({ color: 0xb9b3aa });
+const stepGeo = new THREE.BoxGeometry(1, 1, 1);
+function rebuildStairs3d() {
+  for (const c of [...stairGroup.children]) stairGroup.remove(c);
+  const L = storeyLevels();
+  S.floors.forEach((fl, f) => {
+    for (const st of fl.stairs || []) {
+      const base = f * L + 1, g = stairGeom(st), rise = L / (2 * g.perFlight);
+      if (base > S.cutLevel) continue;
+      const ox = st.x0 - S.nx / 2, oz = st.z0 - S.nz / 2, w = st.x1 - st.x0 + 1, d = st.z1 - st.z0 + 1;
+      const tread = g.run / g.perFlight, half = g.short / 2;
+      const box = (a0, a1, b0, b1, h) => {        // a: along the run, b: across; h: top height above base
+        const mesh = new THREE.Mesh(stepGeo, stairMat);
+        const [sx, sz, cx, cz] = g.alongX
+          ? [a1 - a0, b1 - b0, ox + (a0 + a1) / 2, oz + (b0 + b1) / 2]
+          : [b1 - b0, a1 - a0, ox + (b0 + b1) / 2, oz + d - (a0 + a1) / 2];
+        mesh.scale.set(sx * 0.98, h, sz * 0.98);
+        mesh.position.set(cx, base + h / 2, cz);
+        stairGroup.add(mesh);
+      };
+      const near = g.alongX ? [half, g.short] : [0, half];      // first flight half (matches the plan arrow)
+      const far = g.alongX ? [0, half] : [half, g.short];
+      for (let i = 0; i < g.perFlight; i++) box(i * tread, (i + 1) * tread, ...near, (i + 1) * rise);
+      box(g.run, g.long, 0, g.short, g.perFlight * rise);
+      for (let j = 0; j < g.perFlight; j++) box(g.run - (j + 1) * tread, g.run - j * tread, ...far, (g.perFlight + j + 1) * rise);
+      void w;
+    }
+  });
+}
+
 // ── Floors ──────────────────────────────────────────────────
 function copyFloor(fl) {
   return {
     voxels: new Map(fl.voxels),
     rooms: fl.rooms.map((r) => ({ ...r, id: uid(), finish: r.finish ? { ...r.finish } : undefined })),
+    stairs: (fl.stairs || []).map((st) => ({ ...st, id: uid() })),
   };
 }
 function copySpecs(from, to) {
@@ -268,6 +436,7 @@ function setStoreys(n) {
   }
   S.floor = Math.min(S.floor, S.storeys - 1);
   S.cutLevel = totalLevels();
+  applyStairwells();
   return true;
 }
 function copyFloorBelow() {
@@ -276,6 +445,7 @@ function copyFloorBelow() {
   pushHistory();
   S.floors[S.floor] = copyFloor(S.floors[S.floor - 1]);
   copySpecs(S.floor - 1, S.floor);
+  applyStairwells();
   S.selectedRoom = null; S.selectedOpening = null;
   onModelChanged();
 }
@@ -304,7 +474,7 @@ function counts() {
 
 // ── History (undo) ──────────────────────────────────────────
 function snapshot() {
-  return JSON.stringify({ f: S.floors.map((fl) => ({ v: [...fl.voxels], r: fl.rooms })), at: S.floor, sp: S.openingSpecs });
+  return JSON.stringify({ f: S.floors.map((fl) => ({ v: [...fl.voxels], r: fl.rooms, s: fl.stairs || [] })), at: S.floor, sp: S.openingSpecs });
 }
 function pushHistory() {
   S.history.push(snapshot());
@@ -316,7 +486,7 @@ function undo() {
   const snap = S.history.pop();
   if (!snap) return;
   const d = JSON.parse(snap);
-  S.floors = d.f.map((fl) => ({ voxels: new Map(fl.v), rooms: fl.r }));
+  S.floors = d.f.map((fl) => ({ voxels: new Map(fl.v), rooms: fl.r, stairs: fl.s || [] }));
   S.floor = Math.min(d.at, S.floors.length - 1);
   S.openingSpecs = d.sp || {};
   if (!S.rooms.some((r) => r.id === S.selectedRoom)) S.selectedRoom = null;
@@ -380,7 +550,9 @@ sun.position.set(40, 80, 30);
 scene.add(sun);
 
 const voxelGroup = new THREE.Group();
+// (stair meshes live in stairGroup, added to the scene below)
 scene.add(voxelGroup);
+scene.add(stairGroup);
 let grid = null;
 const groundPlane = new THREE.Mesh(
   new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
@@ -452,6 +624,7 @@ function rebuild3d() {
 
   if (grid) { scene.remove(grid); grid.geometry.dispose(); }
   const size = Math.max(S.nx, S.nz) + 8;
+  rebuildStairs3d();
   grid = new THREE.GridHelper(size, size, 0xb9bcc2, 0xd6d8dc);
   grid.position.y = -0.001;
   scene.add(grid);
@@ -659,6 +832,12 @@ function drawPlan(ctx, w, h, opts = {}) {
   }
   drawDoorSwings(ctx, cells, X, Y, s, fs);
 
+  // stairs on this floor, and the stairwell of the stairs coming up from below
+  for (const st of S.floors[S.floor].stairs || []) drawStairs(ctx, st, X, Y, s, fs, { print: opts.print });
+  if (S.floor > 0) for (const st of S.floors[S.floor - 1].stairs || []) {
+    if (!stairAt(st.x0, st.z0)) drawStairs(ctx, st, X, Y, s, fs, { ghost: true });
+  }
+
   // room outlines + labels
   for (const r of S.rooms) {
     const sel = r.id === opts.selected;
@@ -727,6 +906,7 @@ function drawPlan(ctx, w, h, opts = {}) {
     ctx.fillText(`${FLOOR_NAMES[S.floor]} plan${S.storeys > 1 ? ` — floor ${S.floor + 1} of ${S.storeys}${S.floor > 0 ? ' · grey: walls of the floor below' : ''}` : ''}`, 12, 10);
   }
 
+  drawSectionMarker(ctx, X, Y, s, fs);
   drawDimensions(ctx, L, fs);
   drawNorthAndScale(ctx, w, h, L, fs);
   ctx.restore();
@@ -858,6 +1038,11 @@ function renderPlan() {
   }
   const ctx = planCanvas.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (S.drawMode !== 'plan') {
+    planLayout = null;
+    drawElevation(ctx, w, h, S.drawMode === 'section' ? { kind: 'section', z: sectionZ() } : { kind: 'elevation', side: S.elevSide });
+    return;
+  }
   planLayout = drawPlan(ctx, w, h, {
     selected: S.selectedRoom, drag: planDrag, hover: planHover,
     opening: (S.tool2d === 'door' || S.tool2d === 'window') ? S.selectedOpening : null,
@@ -884,7 +1069,8 @@ planCanvas.addEventListener('pointerdown', (e) => {
   if (!editable()) return;
   if (S.tool2d === 'door' || S.tool2d === 'window') { openingClick(c); return; }
   planCanvas.setPointerCapture(e.pointerId);
-  if (S.tool2d === 'room' || S.tool2d === 'cut' || S.tool2d === 'slab') {
+  if (S.tool2d === 'stairs' && stairAt(...c)) { S.selectedStair = stairAt(...c).id; renderStairPanel(); renderPlan(); return; }
+  if (S.tool2d === 'room' || S.tool2d === 'cut' || S.tool2d === 'slab' || S.tool2d === 'stairs') {
     planDrag = { x0: c[0], z0: c[1], x1: c[0], z1: c[1] };
   } else {
     pushHistory();
@@ -916,10 +1102,10 @@ planCanvas.addEventListener('pointermove', (e) => {
   renderPlan();
 });
 planCanvas.addEventListener('pointerup', () => {
-  if (planDrag && (S.tool2d === 'cut' || S.tool2d === 'slab')) {
+  if (planDrag && (S.tool2d === 'cut' || S.tool2d === 'slab' || S.tool2d === 'stairs')) {
     const d = normRect(planDrag);
     planDrag = null;
-    areaEdit(d, S.tool2d);
+    if (S.tool2d === 'stairs') addStairs(d); else areaEdit(d, S.tool2d);
     setHud('');
     return;
   }
@@ -1141,9 +1327,12 @@ async function refreshEstimate() {
     return null;
   }
   const body = {
-    floors: S.floors.map((fl) => ({ voxels: voxelList(fl.voxels), rooms: fl.rooms.map(roomPayload) })),
+    floors: S.floors.map((fl) => ({
+      voxels: voxelList(fl.voxels), rooms: fl.rooms.map(roomPayload),
+      stairs: (fl.stairs || []).map(({ x0, z0, x1, z1 }) => ({ x0, z0, x1, z1 })),
+    })),
     opening_specs: S.openingSpecs, rates: S.rates,
-    options: { internal_wall: S.internalWall },
+    options: { internal_wall: S.internalWall, edge: S.edge },
   };
   const st = $('stateSelect').value;
   const budget = parseFloat($('budget').value);
@@ -1422,6 +1611,7 @@ function setTool2d(t) {
   $('tool2dHint').textContent = TOOL2D_HINTS[t];
   if (S.selectedOpening && S.selectedOpening.type !== t) S.selectedOpening = null;
   renderOpeningPanel();
+  renderStairPanel();
   updateToolSections();
   renderPlan();
 }
@@ -1481,13 +1671,13 @@ function sectionTitle(doc, text, y) {
 }
 
 // Drawing-sheet title block: who, what, which revision, who signs.
-function titleBlock(doc, x, y, w, h) {
+function titleBlock(doc, x, y, w, h, sheet = null) {
   const info = hub?.info() || {};
   const dash = (v) => (v ? t(v) : '-');
   const cells = [
     ['Project', info.name || projectName()], ['Client', info.client], ['Site', [info.site_address, info.plot_no].filter(Boolean).join(', ')],
-    ['Drawing', `${FLOOR_NAMES[S.floor]} plan`],
-    ['Drawing no.', (info.drawing_no || info.project_code) ? `${info.drawing_no || info.project_code}-${FLOOR_SHORT[S.floor]}` : ''],
+    ['Drawing', sheet?.title || `${FLOOR_NAMES[S.floor]} plan`],
+    ['Drawing no.', (info.drawing_no || info.project_code) ? `${info.drawing_no || info.project_code}-${sheet?.code || FLOOR_SHORT[S.floor]}` : ''],
     ['Rev / status', info.rev ? `Rev ${info.rev}${info.dirty ? ' (unsaved)' : ''} - ${info.status}` : 'Local draft'],
     ['Architect', info.architect], ['Structural engineer', info.engineer], ['Prepared by', info.prepared_by],
     ['Checked by', info.checked_by], ['Approved by', info.approved_by],
@@ -1505,7 +1695,7 @@ function titleBlock(doc, x, y, w, h) {
   });
 }
 
-// One drawing sheet per floor. Switches the active floor while drawing it.
+// One drawing sheet per floor, then elevations and the section.
 function addPlanPages(doc, { first = false } = {}) {
   const keep = S.floor;
   S.floors.forEach((_, f) => {
@@ -1513,6 +1703,40 @@ function addPlanPages(doc, { first = false } = {}) {
     addPlanPage(doc, { first: first && f === 0 });
   });
   S.floor = keep;
+  addElevationPages(doc);
+}
+
+function addElevationPages(doc) {
+  const pxPerMm = 7;
+  const render = (view, wmm, hmm) => {
+    const c = document.createElement('canvas');
+    c.width = Math.round(wmm * pxPerMm); c.height = Math.round(hmm * pxPerMm);
+    drawElevation(c.getContext('2d'), c.width, c.height, view, { print: true });
+    return c.toDataURL('image/png');
+  };
+  const strip = 20;
+  // Sheet 1: four elevations
+  doc.addPage('a4', 'landscape');
+  let W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight();
+  let top = pdfHeader(doc, 'Elevations');
+  const gw = (W - 28 - 6) / 2, gh = (H - top - 16 - strip - 3 - 6) / 2;
+  ['front', 'back', 'left', 'right'].forEach((side, i) => {
+    const x = 14 + (i % 2) * (gw + 6), y = top + Math.floor(i / 2) * (gh + 6);
+    doc.addImage(render({ kind: 'elevation', side }, gw, gh), 'PNG', x, y, gw, gh);
+    doc.setDrawColor(227, 224, 218); doc.rect(x, y, gw, gh);
+  });
+  titleBlock(doc, 14, H - 12 - strip, W - 28, strip, { title: 'Elevations', code: 'EL' });
+  // Sheet 2: section A–A
+  doc.addPage('a4', 'landscape');
+  W = doc.internal.pageSize.getWidth(); H = doc.internal.pageSize.getHeight();
+  top = pdfHeader(doc, 'Section A-A');
+  const sw = W - 28, sh = H - top - 16 - strip - 3;
+  doc.addImage(render({ kind: 'section', z: sectionZ() }, sw, sh), 'PNG', 14, top, sw, sh);
+  doc.setDrawColor(227, 224, 218); doc.rect(14, top, sw, sh);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(110);
+  doc.text(t(`Section line A-A is marked on the floor plans (${m(sectionZ())} m from the back). Levels: +-0.00 = top of the ground floor slab.`), 16, top + sh - 3);
+  doc.setTextColor(31, 35, 40);
+  titleBlock(doc, 14, H - 12 - strip, W - 28, strip, { title: 'Section A-A', code: 'SC' });
 }
 
 function addPlanPage(doc, { first = false } = {}) {
@@ -1823,7 +2047,7 @@ function projectData() {
   return {
     app: 'ArchiTech', version: 1, name: projectName(),
     nx: S.nx, nz: S.nz, ny: S.ny,
-    floors: S.floors.map((fl) => ({ v: [...fl.voxels], rooms: fl.rooms })), openingSpecs: S.openingSpecs,
+    floors: S.floors.map((fl) => ({ v: [...fl.voxels], rooms: fl.rooms, stairs: fl.stairs || [] })), openingSpecs: S.openingSpecs, edge: S.edge,
     state: $('stateSelect').value, budget: $('budget').value, rates: S.rates,
     storeys: S.storeys, internalWall: S.internalWall, openingSize: S.openingSize,
   };
@@ -1845,10 +2069,12 @@ function applyProject(d) {
   const cleanRooms = (rooms) => (Array.isArray(rooms) ? rooms : []).filter((r) => r && typeof r.name === 'string'
     && ['x0', 'z0', 'x1', 'z1'].every((k) => Number.isInteger(r[k])));
   if (perFloor) {
-    S.floors = d.floors.slice(0, 4).map((fl) => ({ voxels: cleanVoxels(fl.v), rooms: cleanRooms(fl.rooms) }));
+    const cleanStairs = (st) => (Array.isArray(st) ? st : []).filter((x) => x && ['x0', 'z0', 'x1', 'z1'].every((k) => Number.isInteger(x[k])))
+      .map((x) => ({ id: x.id || uid(), x0: x.x0, z0: x.z0, x1: x.x1, z1: x.z1 }));
+    S.floors = d.floors.slice(0, 4).map((fl) => ({ voxels: cleanVoxels(fl.v), rooms: cleanRooms(fl.rooms), stairs: cleanStairs(fl.stairs) }));
   } else {
     // Older files: one typical floor repeated `storeys` times.
-    const base = { voxels: cleanVoxels(d.v), rooms: cleanRooms(d.rooms) };
+    const base = { voxels: cleanVoxels(d.v), rooms: cleanRooms(d.rooms), stairs: [] };
     S.floors = [base];
     for (let i = 1; i < clamp(parseInt(d.storeys, 10) || 1, 1, 4); i++) S.floors.push(copyFloor(base));
   }
@@ -1861,6 +2087,8 @@ function applyProject(d) {
   S.rates = d.rates && typeof d.rates === 'object'
     ? Object.fromEntries(Object.entries(d.rates).filter(([k, v]) => validRate(k, v))) : {};
   S.internalWall = d.internalWall === 0.23 ? 0.23 : 0.115;
+  S.edge = ['parapet', 'ms', 'ss', 'glass'].includes(d.edge) ? d.edge : 'parapet';
+  S.selectedStair = null;
   if (d.openingSize?.door && d.openingSize?.window) {
     S.openingSize = { door: fitSize('door', d.openingSize.door), window: fitSize('window', d.openingSize.window) };
   }
@@ -1875,6 +2103,228 @@ function applyProject(d) {
   renderRates();
   renderOpeningPanel();
   onModelChanged({ refit: true });
+}
+
+// ============================================================
+// ELEVATIONS & SECTION — orthographic drawings made from the model
+// ============================================================
+const ELEV_SIDES = { front: 'Front', back: 'Back', left: 'Left', right: 'Right' };
+
+// Every block of every floor in world levels (floor f sits f × (ny+1) up).
+function worldCells() {
+  const out = [], L = storeyLevels();
+  S.floors.forEach((fl, f) => {
+    const below = f > 0 ? S.floors[f - 1].voxels : null;
+    for (const [k, t] of fl.voxels) {
+      const [x, y, z] = parse(k);
+      if (f > 0 && y === 0 && below.has(key(x, S.ny + 1, z))) continue;
+      out.push([x, y + f * L, z, t === 'floor' || t === 'roof' ? 'slab' : t]);
+    }
+  });
+  return out;
+}
+
+// Section A–A runs across the building (along x) at plan row z.
+function sectionZ() {
+  if (S.sectionZ != null) return clamp(S.sectionZ, 0, S.nz - 1);
+  for (const fl of S.floors) for (const st of fl.stairs || []) return Math.round((st.z0 + st.z1) / 2);
+  return Math.floor(S.nz / 2);
+}
+
+const EC = { wall: [233, 220, 205], slab: [186, 176, 166], window: [196, 226, 244], door: [214, 178, 138] };
+const EC_CUT = { wall: [62, 60, 58], slab: [62, 60, 58], window: [150, 196, 224], door: [176, 136, 96] };
+const rgb = (c) => `rgb(${c[0] | 0},${c[1] | 0},${c[2] | 0})`;
+const fade = (c, f) => c.map((v) => v + (248 - v) * f);
+
+/**
+ * view: { kind: 'elevation', side } or { kind: 'section', z }
+ * Draws walls, slabs, openings, parapets, floor levels and dimensions.
+ */
+function drawElevation(ctx, w, h, view, opts = {}) {
+  const fs = opts.print ? w / 900 : 1;
+  const L = storeyLevels();
+  const sec = view.kind === 'section';
+  const zc = sec ? view.z : 0;
+  const U = view.side === 'left' || view.side === 'right' ? S.nz : S.nx;
+  const proj = {
+    front: (x, z) => [x, S.nz - 1 - z], back: (x, z) => [S.nx - 1 - x, z],
+    left: (x, z) => [z, x], right: (x, z) => [S.nz - 1 - z, S.nx - 1 - x],
+  };
+  const grid = new Map();
+  let maxV = 0, maxD = 1;
+  for (const [x, v, z, t] of worldCells()) {
+    let u, d;
+    if (sec) { if (z > zc) continue; u = x; d = zc - z; } else [u, d] = proj[view.side](x, z);
+    const k = u * 4096 + v, cur = grid.get(k);
+    if (!cur || d < cur.d) grid.set(k, { d, t });
+    maxV = Math.max(maxV, v); maxD = Math.max(maxD, d);
+  }
+  const parapetH = Math.round(0.9 / VOXEL_M);
+  const V = maxV + 1 + parapetH;
+  const margin = (opts.print ? Math.min(w, h) * 0.12 : 70);
+  const s = Math.max(2, Math.min((w - margin * 2) / (U + 2), (h - margin * 2) / (V + 1)));
+  const ox = (w - U * s) / 2, baseY = (h + V * s) / 2 - s * 0.2;
+  const X = (u) => ox + u * s, Y = (v) => baseY - v * s;    // Y(v) = bottom edge of level v
+
+  ctx.save();
+  ctx.fillStyle = opts.print ? '#ffffff' : '#fbfaf7';
+  ctx.fillRect(0, 0, w, h);
+  // ground
+  ctx.fillStyle = '#ece8e1';
+  ctx.fillRect(X(-1.5), baseY, (U + 3) * s, Math.min(s * 0.8, 14 * fs));
+
+  // fills
+  for (const [k, c] of grid) {
+    const u = Math.floor(k / 4096), v = k % 4096;
+    const col = sec && c.d === 0 ? EC_CUT[c.t] : fade(EC[c.t], Math.min(0.62, c.d * 0.035));
+    ctx.fillStyle = rgb(col);
+    ctx.fillRect(X(u), Y(v + 1), s + 0.5, s + 0.5);
+  }
+  // edges: dark where the outline or depth changes, light where only the material changes
+  const strong = new Path2D(), soft = new Path2D();
+  const at = (u, v) => grid.get(u * 4096 + v);
+  for (const [k, c] of grid) {
+    const u = Math.floor(k / 4096), v = k % 4096;
+    for (const [du, dv, x1, y1, x2, y2] of [
+      [1, 0, X(u + 1), Y(v), X(u + 1), Y(v + 1)], [-1, 0, X(u), Y(v), X(u), Y(v + 1)],
+      [0, 1, X(u), Y(v + 1), X(u + 1), Y(v + 1)], [0, -1, X(u), Y(v), X(u + 1), Y(v)]]) {
+      const n = at(u + du, v + dv);
+      const p = !n || n.d !== c.d ? strong : n.t !== c.t ? soft : null;
+      if (!p || (n && (du < 0 || dv < 0) && p === soft)) continue;   // draw shared soft edges once
+      p.moveTo(x1, y1); p.lineTo(x2, y2);
+    }
+  }
+  ctx.strokeStyle = '#7d7871'; ctx.lineWidth = 0.6 * fs; ctx.stroke(soft);
+  ctx.strokeStyle = '#2e2c2a'; ctx.lineWidth = 1.2 * fs; ctx.stroke(strong);
+
+  // parapet or railing wherever a roof or terrace slab has nothing on it in front
+  const edges = [];
+  for (const [k, c] of grid) {
+    if (c.t !== 'slab') continue;
+    const u = Math.floor(k / 4096), v = k % 4096, above = at(u, v + 1);
+    if (!above || above.d > c.d) edges.push([u, v, c.d]);
+  }
+  const isEdge = new Set(edges.map(([u, v]) => u * 4096 + v));
+  for (const [u, v, d] of edges) {
+    const y0 = Y(v + 1), y1 = Y(v + 1 + parapetH);
+    if (S.edge === 'parapet') {
+      ctx.fillStyle = rgb(fade(EC.wall, Math.min(0.62, d * 0.035)));
+      ctx.fillRect(X(u), y1, s + 0.5, y0 - y1);
+      ctx.strokeStyle = '#2e2c2a'; ctx.lineWidth = 1.2 * fs;
+      ctx.beginPath(); ctx.moveTo(X(u), y1); ctx.lineTo(X(u + 1), y1);
+      if (!isEdge.has((u - 1) * 4096 + v)) { ctx.moveTo(X(u), y1); ctx.lineTo(X(u), y0); }
+      if (!isEdge.has((u + 1) * 4096 + v)) { ctx.moveTo(X(u + 1), y1); ctx.lineTo(X(u + 1), y0); }
+      ctx.stroke();
+    } else {
+      if (S.edge === 'glass') { ctx.fillStyle = 'rgba(150,200,230,.3)'; ctx.fillRect(X(u), y1, s, y0 - y1); }
+      ctx.strokeStyle = S.edge === 'glass' ? '#5e9dc0' : '#555'; ctx.lineWidth = 1.2 * fs;
+      ctx.beginPath(); ctx.moveTo(X(u), y1); ctx.lineTo(X(u + 1), y1);
+      if (u % 4 === 0 || !isEdge.has((u - 1) * 4096 + v)) { ctx.moveTo(X(u), y1); ctx.lineTo(X(u), y0); }
+      ctx.stroke();
+    }
+  }
+
+  if (sec) drawStairSection(ctx, X, Y, s, fs, zc);
+
+  // ground line
+  ctx.strokeStyle = '#1f2328'; ctx.lineWidth = 2.2 * fs;
+  ctx.beginPath(); ctx.moveTo(X(-1.5), baseY); ctx.lineTo(X(U + 1.5), baseY); ctx.stroke();
+
+  // floor levels on the right (±0.00 = top of the ground-floor slab)
+  ctx.font = `600 ${10.5 * fs}px Inter, sans-serif`;
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  const levels = S.floors.map((_, f) => [f * L + 1, `${f === 0 ? '±0.00' : '+' + (f * L * VOXEL_M).toFixed(2)}  ${FLOOR_SHORT[f]} FFL`]);
+  levels.push([maxV + 1, `+${((maxV) * VOXEL_M).toFixed(2)}  TOP OF ROOF`]);
+  for (const [v, label] of levels) {
+    const y = Y(v), xr = X(U) + 8 * fs;
+    ctx.strokeStyle = 'rgba(31,35,40,.35)'; ctx.lineWidth = 0.8 * fs; ctx.setLineDash([4 * fs, 3 * fs]);
+    ctx.beginPath(); ctx.moveTo(X(0), y); ctx.lineTo(xr + 4 * fs, y); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = '#1f2328';
+    ctx.beginPath(); ctx.moveTo(xr, y); ctx.lineTo(xr + 6 * fs, y - 5 * fs); ctx.lineTo(xr - 6 * fs, y - 5 * fs); ctx.closePath(); ctx.fill();
+    ctx.fillText(label, xr + 10 * fs, y - 1);
+  }
+  // overall height (left) and width (below)
+  ctx.strokeStyle = '#555'; ctx.fillStyle = '#333'; ctx.lineWidth = fs;
+  const lx = X(0) - 22 * fs, topV = maxV + 1 + (grid.size ? parapetH : 0);
+  line(ctx, lx, Y(0), lx, Y(topV)); tick(ctx, lx, Y(0), fs); tick(ctx, lx, Y(topV), fs);
+  ctx.save(); ctx.translate(lx - 4 * fs, (Y(0) + Y(topV)) / 2); ctx.rotate(-Math.PI / 2);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'bottom'; ctx.font = `600 ${11 * fs}px Inter, sans-serif`;
+  ctx.fillText(`${(topV * VOXEL_M).toFixed(2)} m`, 0, 0); ctx.restore();
+  const by = baseY + 26 * fs;
+  line(ctx, X(0), by, X(U), by); tick(ctx, X(0), by, fs); tick(ctx, X(U), by, fs);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.font = `600 ${11 * fs}px Inter, sans-serif`;
+  ctx.fillText(`${m(U)} m`, (X(0) + X(U)) / 2, by + 3 * fs);
+  // title
+  ctx.font = `700 ${13 * fs}px Inter, sans-serif`; ctx.fillStyle = '#1f2328';
+  ctx.fillText(sec ? 'SECTION A–A' : `${ELEV_SIDES[view.side].toUpperCase()} ELEVATION`, (X(0) + X(U)) / 2, by + 20 * fs);
+  ctx.restore();
+}
+
+// Stairs cut by the section: a stepped flight profile, or the flight slab cut across.
+function drawStairSection(ctx, X, Y, s, fs, zc) {
+  const L = storeyLevels();
+  ctx.save();
+  ctx.fillStyle = 'rgb(62,60,58)'; ctx.strokeStyle = '#2e2c2a'; ctx.lineWidth = 1.2 * fs;
+  S.floors.forEach((fl, f) => {
+    for (const st of fl.stairs || []) {
+      if (zc < st.z0 || zc > st.z1) continue;
+      const g = stairGeom(st), base = f * L + 1, rise = L / (2 * g.perFlight), waist = 0.6;
+      if (g.alongX) {
+        // the flight in this half is shown as steps along x
+        const half = g.short / 2, inNear = zc - st.z0 >= half;
+        const tread = g.run / g.perFlight;
+        const p = new Path2D();
+        for (let i = 0; i < g.perFlight; i++) {
+          const a0 = inNear ? i * tread : g.run - (i + 1) * tread;
+          const h0 = inNear ? (i + 1) * rise : (g.perFlight + i + 1) * rise;
+          p.rect(X(st.x0 + a0), Y(base + h0), tread * s, (h0 - (inNear ? 0 : g.perFlight * rise)) * s);
+        }
+        p.rect(X(st.x0 + g.run), Y(base + g.perFlight * rise), g.landing * s, waist * s);
+        ctx.fill(p); ctx.stroke(p);
+      } else {
+        // flights run along z: the section cuts across both flights
+        const a = st.z1 + 1 - (zc + 0.5);               // distance from the start end, in blocks
+        const half = g.short / 2;
+        const pieces = a >= g.run
+          ? [[0, g.short, g.perFlight * rise]]
+          : [[0, half, (a / g.run) * g.perFlight * rise], [half, g.short, g.perFlight * rise + (1 - a / g.run) * g.perFlight * rise]];
+        for (const [b0, b1, hh] of pieces) {
+          ctx.fillRect(X(st.x0 + b0), Y(base + hh), (b1 - b0) * s, waist * s);
+          ctx.strokeRect(X(st.x0 + b0), Y(base + hh), (b1 - b0) * s, waist * s);
+        }
+      }
+    }
+  });
+  ctx.restore();
+}
+
+// Section line A–A on the plan, looking towards the back.
+function drawSectionMarker(ctx, X, Y, s, fs) {
+  const z = sectionZ(), y = Y(z) + s / 2;
+  ctx.save();
+  ctx.strokeStyle = '#c8572c'; ctx.lineWidth = 1.4 * fs; ctx.setLineDash([10 * fs, 4 * fs, 2 * fs, 4 * fs]);
+  ctx.beginPath(); ctx.moveTo(X(-1), y); ctx.lineTo(X(S.nx + 1), y); ctx.stroke(); ctx.setLineDash([]);
+  for (const x of [X(-1.6), X(S.nx + 1.6)]) {
+    ctx.fillStyle = '#c8572c';
+    ctx.beginPath(); ctx.arc(x, y, 8 * fs, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(x - 6 * fs, y - 9 * fs); ctx.lineTo(x, y - 17 * fs); ctx.lineTo(x + 6 * fs, y - 9 * fs); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.font = `700 ${10 * fs}px Inter, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('A', x, y + 0.5);
+  }
+  ctx.restore();
+}
+
+function renderDrawingControls() {
+  document.querySelectorAll('#drawMode button').forEach((b) => b.classList.toggle('active', b.dataset.mode === S.drawMode));
+  $('elevSideWrap').hidden = S.drawMode !== 'elevation';
+  $('secWrap').hidden = S.drawMode !== 'section';
+  const sel = $('secZ');
+  const stairsZ = new Set();
+  for (const fl of S.floors) for (const st of fl.stairs || []) stairsZ.add(Math.round((st.z0 + st.z1) / 2));
+  sel.innerHTML = `<option value="">Automatic${S.floors.some((f) => (f.stairs || []).length) ? ' (through the stairs)' : ' (middle)'}</option>`
+    + Array.from({ length: S.nz - 2 }, (_, i) => i + 1).map((z) => `<option value="${z}">${m(z)} m from the back${stairsZ.has(z) ? ' · stairs' : ''}</option>`).join('');
+  sel.value = S.sectionZ == null ? '' : String(S.sectionZ);
+  $('elevSide').value = S.elevSide;
 }
 
 // ============================================================
@@ -1900,6 +2350,8 @@ function syncControls() {
   $('storeys').value = String(S.storeys);
   syncFloorPicker();
   $('internalWall').value = String(S.internalWall);
+  $('edgeSel').value = S.edge;
+  renderDrawingControls();
   const cut = $('cutLevel');
   cut.max = totalLevels();
   S.cutLevel = Math.min(S.cutLevel, totalLevels());
@@ -1925,7 +2377,8 @@ function setView(v) {
 function updateToolSections() {
   document.querySelectorAll('.panel.left section[data-view]').forEach((sec) => {
     sec.hidden = sec.dataset.view !== S.view || (sec.dataset.toolOnly && sec.dataset.toolOnly !== S.tool2d)
-      || (sec.dataset.needsRoom && !S.rooms.some((r) => r.id === S.selectedRoom));
+      || (sec.dataset.needsRoom && !S.rooms.some((r) => r.id === S.selectedRoom))
+      || (sec.classList.contains('plan-only') && S.drawMode !== 'plan');
   });
   if (S.view === '2d' && S.tool2d === 'comment') hub?.renderCommentPanel();
 }
@@ -1954,6 +2407,7 @@ const TOOL2D_HINTS = {
   erase: 'Click or drag to remove walls, doors and windows.',
   cut: 'Drag a rectangle to remove everything in it on this floor — floor, walls and roof — e.g. for a terrace or setback. Then draw new walls.',
   slab: 'Drag a rectangle to add floor and roof slab on this floor — e.g. a balcony or an extension. Then add walls or a railing.',
+  stairs: 'Drag a rectangle for a dog-legged staircase. Click a staircase to see its steps or remove it.',
   comment: 'Click the plan to pin a review comment for your team.',
 };
 
@@ -2010,6 +2464,16 @@ function initUI() {
   });
   $('floorSel').addEventListener('change', (e) => setFloor(+e.target.value));
   $('copyFloorBtn').addEventListener('click', copyFloorBelow);
+  $('drawMode').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    S.drawMode = b.dataset.mode; renderDrawingControls(); updateToolSections(); renderPlan(); setHud('');
+  });
+  $('elevSide').addEventListener('change', (e) => { S.elevSide = e.target.value; renderPlan(); });
+  $('secZ').addEventListener('change', (e) => { S.sectionZ = e.target.value === '' ? null : +e.target.value; renderPlan(); });
+  $('edgeSel').addEventListener('change', (e) => {
+    if (!editable()) { syncControls(); return; }
+    S.edge = e.target.value; scheduleEstimate(); save();
+  });
   $('internalWall').addEventListener('change', (e) => {
     if (!editable()) { syncControls(); return; } S.internalWall = +e.target.value; scheduleEstimate(); save(); });
   $('csvBtn').addEventListener('click', exportCsv);

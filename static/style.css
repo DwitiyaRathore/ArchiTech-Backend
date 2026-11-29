@@ -299,3 +299,8 @@ details[open] summary { margin-bottom: 8px; }
 .bill tr.floor-head td { font-weight: 600; color: var(--muted); padding-top: 8px; }
 
 #rfName, #schedFloor { text-transform: none; letter-spacing: 0; }
+
+.edge-field select { border: 1px solid var(--line); border-radius: 6px; padding: 6px 4px; background: var(--panel); width: 100%; font: inherit; }
+#stairPanel h3 { margin: 0 0 6px; font-size: 13px; }
+
+#secZ, #elevSide { border: 1px solid var(--line); border-radius: 6px; padding: 6px 4px; background: var(--panel); width: 100%; font: inherit; }

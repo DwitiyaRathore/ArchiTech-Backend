@@ -101,6 +101,28 @@ class FloorsAndFinishesTests(unittest.TestCase):
         flush = estimate_detailed(floors=[floor_model(m, ROOMS)], opening_specs={"0|14,24": "flush"})
         self.assertLess(flush["summary"]["total"], auto["summary"]["total"])
 
+    def test_drawn_stairs_and_railings(self):
+        top = floor_model(box_model(), [])
+        plain = estimate_detailed(floors=[floor_model(box_model(), ROOMS), top])
+        self.assertTrue(any("No staircase drawn" in a for a in plain["assumptions"]))
+        stairs = [{"x0": 1, "z0": 1, "x1": 8, "z1": 15}]
+        drawn = estimate_detailed(floors=[{**floor_model(box_model(), ROOMS), "stairs": stairs}, top])
+        items = [i["description"] for sec in drawn["sections"] for i in sec["items"]]
+        self.assertTrue(any("staircase (1 drawn" in d for d in items))
+        glass = estimate_detailed(floors=[floor_model(box_model(), ROOMS), top], options={"edge": "glass"})
+        self.assertGreater(glass["summary"]["total"], plain["summary"]["total"])
+        self.assertTrue(any("Toughened glass railing" in i["description"] for sec in glass["sections"] for i in sec["items"]))
+
+    def test_balcony_edges_counted(self):
+        g = box_model()
+        upper = box_model()
+        for x in range(30):          # a 0.9 m balcony slab beyond the front wall
+            for z in (25, 26, 27):
+                upper["v"].append([f"{x},0,{z}", "floor"])
+        e = estimate_detailed(floors=[floor_model(g, []), floor_model(upper, [])], options={"edge": "ms"})
+        rail = next(i for sec in e["sections"] for i in sec["items"] if i["description"].startswith("MS railing"))
+        self.assertGreater(rail["qty"], 9)     # front edge 9 m plus the two ends
+
     def test_bad_finish_is_rejected(self):
         c = app.test_client()
         bad = [dict(ROOMS[0], finish={"floor": "gold"})]

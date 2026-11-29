@@ -67,6 +67,12 @@
             </select>
           </label>
         </div>
+        <label class="field edge-field">Terrace &amp; balcony edges
+          <select id="edgeSel">
+            <option value="parapet">Brick parapet, 0.9 m</option><option value="ms">MS railing</option>
+            <option value="ss">Stainless steel railing</option><option value="glass">Glass railing</option>
+          </select>
+        </label>
         <button id="generateBtn" class="btn primary block">Generate model</button>
         <p class="note" id="gridNote"></p>
       </section>
@@ -87,6 +93,23 @@
       </section>
 
       <section data-view="2d" hidden>
+        <h2>Drawing</h2>
+        <div class="seg" id="drawMode">
+          <button data-mode="plan" class="active">Plan</button>
+          <button data-mode="elevation">Elevation</button>
+          <button data-mode="section">Section</button>
+        </div>
+        <label class="field" id="elevSideWrap" hidden>View from
+          <select id="elevSide"><option value="front">Front</option><option value="back">Back</option>
+            <option value="left">Left side</option><option value="right">Right side</option></select>
+        </label>
+        <label class="field" id="secWrap" hidden>Section A–A
+          <select id="secZ"></select>
+        </label>
+        <p class="note">Elevations and the section are drawn from the model; the section line A–A shows on the plans.</p>
+      </section>
+
+      <section data-view="2d" class="plan-only" hidden>
         <h2>Plan tools</h2>
         <div class="seg wrap" id="tool2d">
           <button data-tool="room" class="active">Room</button>
@@ -96,6 +119,7 @@
           <button data-tool="erase">Erase</button>
           <button data-tool="cut" title="Remove an area of this floor">Cut area</button>
           <button data-tool="slab" title="Add floor and roof slab">Add slab</button>
+          <button data-tool="stairs" title="Draw a staircase">Stairs</button>
           <button data-tool="comment">Comment</button>
         </div>
         <p class="note" id="tool2dHint"></p>
@@ -110,14 +134,15 @@
           <p class="note" id="openingNote"></p>
           <button id="opRemove" class="btn small" hidden>Remove this opening</button>
         </div>
+        <div id="stairPanel" class="opening-panel" hidden></div>
       </section>
 
-      <section data-view="2d" data-tool-only="comment" hidden>
+      <section data-view="2d" class="plan-only" data-tool-only="comment" hidden>
         <h2>Review comments</h2>
         <div id="commentPanel"></div>
       </section>
 
-      <section data-view="2d" hidden>
+      <section data-view="2d" class="plan-only" hidden>
         <h2>Rooms <span class="muted" id="roomTotal"></span></h2>
         <ul id="roomList" class="rooms"></ul>
         <p class="note" id="roomEmpty">Drag on the plan with the Room tool to mark a room.</p>
@@ -131,12 +156,12 @@
         </datalist>
       </section>
 
-      <section data-view="2d" data-needs-room="1" hidden>
+      <section data-view="2d" class="plan-only" data-needs-room="1" hidden>
         <h2>Room finishes <span class="muted" id="rfName"></span></h2>
         <div id="roomFinish" class="room-finish"></div>
       </section>
 
-      <section data-view="2d" hidden>
+      <section data-view="2d" class="plan-only" hidden>
         <h2>Door &amp; window schedule <span class="muted" id="schedFloor"></span></h2>
         <table class="bill" id="scheduleTable"></table>
       </section>

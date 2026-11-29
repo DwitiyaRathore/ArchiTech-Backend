@@ -16,13 +16,20 @@ Web-based 3D construction planning and material cost estimation.
 6. Switch to the **2D floor plan** to draw walls, **place doors and windows of any size and type** (teak main door,
    flush, PVC; aluminium, uPVC or wooden windows, with or without MS grills), and **mark and name rooms**.
    Openings get marks (D1, W1…) matching the schedule.
+   **Stairs**: drag a staircase onto the plan — it is drawn as a dog-legged stair (treads, landing, UP arrow),
+   the slab above is cut for the stairwell, the steps appear in 3D, and concrete, granite treads and handrail are
+   priced from its size. **Terrace & balcony edges**: brick parapet, MS, stainless steel or glass railing;
+   balcony edges are found automatically.
+   **Elevations & section**: switch the 2D view to Elevation (front, back, left, right) or Section A–A (through
+   the stairs by default), drawn from the model with floor levels and heights; the section line is marked on plans.
 7. **Room finish schedule** — every room gets finishes from its type (bathrooms: anti-skid floor and 2.1 m wall
    tiles; kitchens: counter wall tiles; pooja: marble; parking: IPS…). Change flooring (vitrified, ceramic,
    anti-skid, marble, granite, Kota, IPS), skirting, wall-tile height, paint (distemper, emulsion, premium) and
    ceiling (plain, POP or gypsum false ceiling) room by room; each room is priced separately.
 8. See a **stage-wise payment schedule** (foundation → finishing) for loans or contractor payments.
 9. Export a **Bill of Quantities PDF** (summary, payment schedule, materials, detailed BoQ, room finish schedule,
-   door/window schedule, budget review, assumptions, disclaimer, one plan sheet per floor), the **plan PDF**, or a
+   door/window schedule, budget review, assumptions, disclaimer, one plan sheet per floor, elevations and section),
+   the **drawings PDF** (plans, elevations, section), or a
    **CSV for Excel**.
 10. **Save / Open** the project as a file to share it with a contractor or keep a backup.
 

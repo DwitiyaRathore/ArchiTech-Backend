@@ -50,7 +50,13 @@ MAX_STOREYS = 4
 
 FOOTING_BY_STOREYS = {1: (1.2, 0.35), 2: (1.5, 0.40), 3: (1.8, 0.45), 4: (2.1, 0.50)}  # side, avg depth
 COLUMN_BY_STOREYS = {1: (0.23, 0.30), 2: (0.23, 0.30), 3: (0.23, 0.45), 4: (0.30, 0.45)}
-STAIRCASE_M3_PER_FLOOR = 2.2
+STAIRCASE_M3_PER_FLOOR = 2.2    # used when stairs are not drawn
+STAIR_M3_PER_M2 = 0.40           # waist slab + steps of a dog-legged stair, per m² of stair plan
+STAIR_FINISH_FACTOR = 1.25       # tread + riser finish area per m² of stair plan
+EDGES = {"parapet": ("Brick parapet 115 mm, 0.9 m", None),
+         "ms": ("MS railing, 0.9 m", "railing_ms"),
+         "ss": ("Stainless steel railing", "railing_ss"),
+         "glass": ("Toughened glass railing", "railing_glass")}
 
 INTERNAL_PLASTER = 0.012
 EXTERNAL_PLASTER = 0.020
@@ -115,6 +121,9 @@ DEFAULT_RATES = {
     "window_upvc":   {"label": "uPVC window",                  "unit": "m²",    "rate": 7500,  "group": "openings"},
     "window_wood":   {"label": "Wooden window with glass",     "unit": "m²",    "rate": 9000,  "group": "openings"},
     "grill":         {"label": "MS window grill",              "unit": "m²",    "rate": 3200,  "group": "openings"},
+    "railing_ms":    {"label": "MS railing (painted)",         "unit": "rm",    "rate": 2200,  "group": "openings"},
+    "railing_ss":    {"label": "Stainless steel railing",      "unit": "rm",    "rate": 4800,  "group": "openings"},
+    "railing_glass": {"label": "Glass railing with SS posts",  "unit": "rm",    "rate": 9500,  "group": "openings"},
     # services
     "electrical":    {"label": "Electrical (wiring, points)",  "unit": "m²",    "rate": 1000,  "group": "services"},
     "plumbing":      {"label": "Plumbing (pipes, tank)",       "unit": "m²",    "rate": 650,   "group": "services"},
@@ -142,6 +151,7 @@ _CEMENT = [("bag", 1), ("kg", 1 / 50), ("tonne", 20)]
 _BRICKS = [("nos", 1), ("1000 nos", 1000)]
 _PAINT = [("L", 1), ("4 L tin", 4), ("10 L bucket", 10), ("20 L bucket", 20)]
 _SET = [("set", 1)]
+_RUN = [("rm", 1), ("running ft", 0.3048)]
 
 UNITS = {
     "cement": _CEMENT, "cement_ppc": _CEMENT,
@@ -153,6 +163,7 @@ UNITS = {
     "excavation": [("m³", 1), ("cft", CFT), ("brass", 100 * CFT)],
     "labour": [("sq ft", 1), ("m²", SQFT_PER_M2)],
     "door_fittings": _SET, "bathroom": _SET, "kitchen": _SET,
+    "railing_ms": _RUN, "railing_ss": _RUN, "railing_glass": _RUN,
     "contractor": [("%", 1)], "contingency": [("%", 1)],
 }
 for _k in ("tiles", "tiles_ceramic", "tiles_antiskid", "marble", "granite", "kota", "ips_flooring", "wall_tiles",
@@ -257,6 +268,7 @@ def finish_catalogue():
         "dado_heights": DADO_HEIGHTS,
         "doors": {k: v[0] for k, v in DOOR_SPECS.items()},
         "windows": {k: v[0] for k, v in WINDOW_SPECS.items()},
+        "edges": {k: v[0] for k, v in EDGES.items()},
     }
 
 
@@ -333,6 +345,11 @@ def validate_detailed_request(voxels, rates, options=None, floors=None, opening_
             if err:
                 return err
             total += len(f["voxels"])
+            stairs = f.get("stairs", [])
+            if not isinstance(stairs, list) or not all(
+                    isinstance(st, dict) and all(isinstance(st.get(k), int) and not isinstance(st.get(k), bool)
+                                                 for k in ("x0", "z0", "x1", "z1")) for st in stairs):
+                return "Stairs must be rectangles with whole-number corners x0, z0, x1, z1."
             rooms = f.get("rooms", [])
             if not isinstance(rooms, list):
                 return "'rooms' must be a list."
@@ -369,6 +386,8 @@ def validate_detailed_request(voxels, rates, options=None, floors=None, opening_
         st = options.get("storeys", 1)
         if isinstance(st, bool) or not isinstance(st, int) or not 1 <= st <= MAX_STOREYS:
             return f"'storeys' must be a whole number from 1 to {MAX_STOREYS}."
+        if options.get("edge", "parapet") not in EDGES:
+            return f"'edge' must be one of: {', '.join(EDGES)}."
         iw = options.get("internal_wall", 0.115)
         if iw not in INTERNAL_WALL_OPTIONS:
             return "'internal_wall' must be 0.115 or 0.23 (metres)."
@@ -511,7 +530,7 @@ def analyse(voxels):
     span_z = (max_z - min_z + 1) if all_xz else 0
     return {
         "wall_blocks": len(by_type["wall"]), "ext_wall_blocks": ext_blocks, "int_wall_blocks": int_blocks,
-        "floor_area": len(floor_cells) * FACE, "interior_floor_cells": interior_floor,
+        "floor_cells": floor_cells, "floor_area": len(floor_cells) * FACE, "interior_floor_cells": interior_floor,
         "interior_floor_area": len(interior_floor) * FACE,
         "roof_cells": roof_cells, "roof_area": len(roof_cells) * FACE,
         "footprint": floor_cells | plan_walls, "built_up_area": len(floor_cells | plan_walls) * FACE,
@@ -525,7 +544,7 @@ def analyse(voxels):
 # Quantities
 # ============================================================
 
-def take_off(floors, internal_wall=0.115, opening_specs=None):
+def take_off(floors, internal_wall=0.115, opening_specs=None, edge="parapet"):
     """floors: [{"voxels", "rooms"}]. Returns (items, assumptions, rooms_out, openings_out)."""
     items, assumed = [], []
     N = len(floors)
@@ -572,18 +591,48 @@ def take_off(floors, internal_wall=0.115, opening_specs=None):
     # 4. Slabs, staircase, waterproofing on exposed roofs and terraces
     slab = sum(g["roof_area"] for g in gs) * SLAB_THICKNESS
     work("Slabs & staircase", 2, f"RCC M20 slabs, 125 mm ({N} level{'s' if N > 1 else ''})", slab, "m³", rcc(slab, "slab"))
-    if N > 1:
-        stair = (N - 1) * STAIRCASE_M3_PER_FLOOR
-        work("Slabs & staircase", 2, f"RCC dog-legged staircase ({N - 1} flight{'s' if N > 2 else ''})", stair, "m³",
+    # Staircases: measured from the stairs drawn on each floor.
+    stair_area = sum((abs(st["x1"] - st["x0"]) + 1) * (abs(st["z1"] - st["z0"]) + 1) * FACE
+                     for f in floors for st in (f.get("stairs") or []))
+    stair_rail = sum(2 * max(abs(st["x1"] - st["x0"]) + 1, abs(st["z1"] - st["z0"]) + 1) * BLOCK
+                     for f in floors for st in (f.get("stairs") or []))
+    if stair_area:
+        stair = stair_area * STAIR_M3_PER_M2
+        n_st = sum(len(f.get("stairs") or []) for f in floors)
+        work("Slabs & staircase", 2, f"RCC dog-legged staircase ({n_st} drawn, {stair_area:.1f} m² on plan)", stair, "m³",
              rcc(stair, "stair"))
-    exposed, parapet_len = 0.0, 0.0
+    elif N > 1:
+        stair = (N - 1) * STAIRCASE_M3_PER_FLOOR
+        work("Slabs & staircase", 2, f"RCC dog-legged staircase ({N - 1} flight{'s' if N > 2 else ''}, not drawn)",
+             stair, "m³", rcc(stair, "stair"))
+        assumed.append(f"No staircase drawn — assumed {N - 1} standard dog-legged flight{'s' if N > 2 else ''} "
+                       "(draw it with the Stairs tool for a measured quantity).")
+        stair_rail = (N - 1) * 9.0
+
+    exposed, parapet_len, balcony_len = 0.0, 0.0, 0.0
     for i, g in enumerate(gs):
         covered = gs[i + 1]["footprint"] if i + 1 < N else set()
         open_cells = g["roof_cells"] - covered
         exposed += len(open_cells) * FACE
         if g["roof_cells"] and open_cells:
             parapet_len += g["perimeter"] * (1 if i == N - 1 else len(open_cells) / len(g["roof_cells"]))
+        # Balconies: slab that sticks out past the floor below, measured along its open edges.
+        if i > 0:
+            cantilever = g["floor_cells"] - gs[i - 1]["footprint"]
+            for (x, z) in cantilever:
+                for n in ((x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)):
+                    if n not in g["footprint"]:
+                        balcony_len += BLOCK
     work("Slabs & staircase", 2, "Waterproofing on roof and open terraces", exposed, "m²", {"waterproofing": exposed})
+    edge_len = parapet_len + balcony_len
+    if edge != "parapet":
+        label, rate_key = EDGES[edge]
+        work("Doors & windows", 4, f"{label} on terraces and balconies", edge_len, "rm", supply={rate_key: edge_len})
+        parapet_len = 0.0
+    else:
+        parapet_len = edge_len
+    if stair_rail:
+        work("Doors & windows", 4, "Staircase handrail (MS)", stair_rail, "rm", supply={"railing_ms": stair_rail})
 
     # 5–6. Masonry and plaster, floor by floor
     ext_vol = int_vol = ext_area = int_area = 0.0
@@ -603,7 +652,7 @@ def take_off(floors, internal_wall=0.115, opening_specs=None):
     work("Masonry", 1, f"Inner walls {int(internal_wall * 1000)} mm brickwork in {int_mix}", int_vol, "m³", m)
     parapet = parapet_len * PARAPET_HEIGHT * 0.115
     m = mix(parapet * MORTAR_PER_M3_BRICKWORK, "CM 1:4"); m["bricks"] = parapet * BRICKS_PER_M3
-    work("Masonry", 1, "Parapets 115 mm, 0.9 m high (roof and terraces)", parapet, "m³", m)
+    work("Masonry", 1, "Parapets 115 mm, 0.9 m high (roof, terraces, balconies)", parapet, "m³", m)
 
     ext_area += parapet_len * PARAPET_HEIGHT * 2
     ceiling_total = sum(g["interior_floor_area"] for g in gs if g["roof_area"] > 0)
@@ -661,6 +710,8 @@ def take_off(floors, internal_wall=0.115, opening_specs=None):
     if rooms_out:
         assumed.append("Floor area and walls outside marked rooms are priced as vitrified tiles and emulsion.")
 
+    if stair_area:
+        floor_by["granite"] += stair_area * STAIR_FINISH_FACTOR
     for key, area in floor_by.items():
         label, rate_key, bedded = FLOOR_FINISHES[key]
         if area <= 0:
@@ -760,7 +811,8 @@ def estimate_detailed(voxels=None, rooms=None, state=None, rates=None, budget=No
         return {"error": f"State '{state}' not found. Available states: {list(STATE_MULTIPLIERS.keys())}"}
     region = STATE_MULTIPLIERS.get(state, 1.0) if state else 1.0
 
-    items, assumed, rooms_out, openings_out, meta = take_off(floors, internal_wall, opening_specs)
+    edge = options.get("edge", "parapet")
+    items, assumed, rooms_out, openings_out, meta = take_off(floors, internal_wall, opening_specs, edge)
     gs = meta["gs"]
 
     def wasted(k, q):
@@ -897,8 +949,8 @@ def estimate_detailed(voxels=None, rooms=None, state=None, rates=None, budget=No
         "assumptions": assumed + [
             f"{storeys} storey{'s' if storeys > 1 else ''} ({'G' if storeys == 1 else f'G+{storeys - 1}'}), "
             "each floor measured from its own layout; RCC frame with isolated footings.",
-            f"Outer walls 230 mm, inner walls {int(internal_wall * 1000)} mm brickwork; 0.9 m parapets on the roof "
-            "and open terraces, which are also waterproofed.",
+            f"Outer walls 230 mm, inner walls {int(internal_wall * 1000)} mm brickwork. Roof, terrace and balcony "
+            f"edges: {EDGES[edge][0].lower()}; open terraces are waterproofed. Stair treads in granite.",
             f"{meta['n_col0']} ground-floor columns at corners, junctions and every ≤3.6 m; footings "
             f"{FOOTING_BY_STOREYS[storeys][0]} × {FOOTING_BY_STOREYS[storeys][0]} m at 1.5 m depth — real sizes "
             "depend on soil and must come from a structural engineer. Upper-floor walls should sit over walls or "
