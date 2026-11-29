@@ -24,7 +24,8 @@ from regional_prices import adjust_for_region, STATE_MULTIPLIERS
 from budget_optimizer import optimize_budget
 
 # Detailed, geometry-based estimate used by the editor.
-from estimator import DEFAULT_RATES, estimate_detailed, validate_detailed_request
+from estimator import (DEFAULT_RATES, UNITS, SPEC_PRESETS, MAX_STOREYS,
+                       estimate_detailed, validate_detailed_request)
 
 
 # ── CREATE THE FLASK APP ─────────────────────────────────────
@@ -395,7 +396,13 @@ def estimate():
 # Default unit rates, so the frontend can show and edit them.
 @app.route("/rates", methods=["GET"])
 def rates():
-    return jsonify({"rates": DEFAULT_RATES}), 200
+    return jsonify({
+        "rates": DEFAULT_RATES,
+        # units each rate can be entered in: [{"unit": "brass", "factor": 2.83}, ...]
+        "units": {k: [{"unit": u, "factor": f} for u, f in v] for k, v in UNITS.items()},
+        "presets": SPEC_PRESETS,
+        "max_storeys": MAX_STOREYS,
+    }), 200
 
 
 # ============================================================
@@ -409,7 +416,9 @@ def rates():
 #    "rooms":  ["Kitchen", "Bedroom"],        optional
 #    "state":  "Delhi",                       optional
 #    "budget": 1500000,                       optional
-#    "rates":  {"cement": 400}}               optional overrides
+#    "rates":  {"cement": 400,                optional overrides, in the
+#               "sand": {"rate": 6800, "unit": "brass"}},   base unit or any listed unit
+#    "options": {"storeys": 2, "internal_wall": 0.115}}     optional
 @app.route("/estimate/detailed", methods=["POST"])
 def estimate_detailed_route():
 
@@ -422,8 +431,9 @@ def estimate_detailed_route():
     state  = data.get("state")
     budget = data.get("budget")
     rates  = data.get("rates")
+    options = data.get("options")
 
-    error = validate_detailed_request(voxels, rates)
+    error = validate_detailed_request(voxels, rates, options)
     if error:
         return jsonify({"error": error}), 400
 
@@ -439,7 +449,8 @@ def estimate_detailed_route():
         return jsonify({"error": "Budget must be a positive number in INR."}), 400
 
     try:
-        result = estimate_detailed(voxels, rooms=rooms, state=state or None, rates=rates, budget=budget)
+        result = estimate_detailed(voxels, rooms=rooms, state=state or None, rates=rates,
+                                   budget=budget, options=options)
         if "error" in result:
             return jsonify(result), 400
         return jsonify(result), 200

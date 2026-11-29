@@ -14,8 +14,6 @@ const VOXEL_M = 0.3;
 const CELL_AREA = VOXEL_M * VOXEL_M;
 const MAX_XZ = 60;           // 18 m
 const MAX_Y = 20;            // 6 m of wall
-const DOOR_LEVELS = 7;       // 2.1 m door
-const WIN_FROM = 3, WIN_TO = 6; // sill 0.9 m → head 2.1 m (wall levels, 1-based)
 
 const TYPES = ['wall', 'floor', 'roof', 'window', 'door'];
 const TYPE_INFO = {
@@ -48,7 +46,13 @@ const S = {
   selectedRoom: null,
   estimate: null,
   history: [],
-  rates: {},                        // user overrides of DEFAULT_RATES
+  rates: {},                        // user overrides: key → {rate, unit}
+  storeys: 1,                       // 1 = ground only, 2 = G+1 …
+  internalWall: 0.115,              // inner wall thickness in metres
+  // Opening sizes in blocks (1 block = 0.3 m). Door 0.9 × 2.1 m;
+  // window 1.2 × 1.2 m with a 0.9 m sill.
+  openingSize: { door: { w: 3, h: 7, sill: 0 }, window: { w: 4, h: 4, sill: 3 } },
+  selectedOpening: null,            // {type, cells: [[x,z]…], dir: [dx,dz]}
 };
 
 const key = (x, y, z) => `${x},${y},${z}`;
@@ -75,33 +79,101 @@ function generate(Lm, Wm, Hm) {
 
   // Sensible default openings: a front door and a window on each other wall.
   const cx = Math.floor(nx / 2), cz = Math.floor(nz / 2);
-  if (nx >= 6) setColumn(cx - 1, nz - 1, 'door', 3);
-  if (nx >= 8) setColumn(cx - 2, 0, 'window', 4);
-  if (nz >= 8) { setColumnZ(0, cz - 2, 'window', 4); setColumnZ(nx - 1, cz - 2, 'window', 4); }
+  if (nx >= 6) placeOpening(cx, nz - 1, 'door');
+  if (nx >= 8) placeOpening(cx, 0, 'window');
+  if (nz >= 8) { placeOpening(0, cz, 'window'); placeOpening(nx - 1, cz, 'window'); }
 
   S.rooms = [{ id: uid(), name: 'Living Room', x0: 1, z0: 1, x1: nx - 2, z1: nz - 2, color: ROOM_COLORS[0] }];
   S.selectedRoom = null;
-  S.cutLevel = ny + 1;
+  S.cutLevel = totalLevels();
+  S.selectedOpening = null;
   S.history = [];
   syncControls();
   onModelChanged({ refit: true });
 }
 
-// Set an opening along x, `run` cells wide, starting at (x, z).
-function setColumn(x, z, type, run) { for (let i = 0; i < run; i++) applyColumn(x + i, z, type); }
-function setColumnZ(x, z, type, run) { for (let i = 0; i < run; i++) applyColumn(x, z + i, type); }
-
-// Plan-tool operation on a full-height wall column.
-function applyColumn(x, z, type) {
+// ── Walls and openings (plan tools) ─────────────────────────
+// Rebuilds one full-height wall column; `opening` = {type, h, sill}
+// in blocks puts a door or window into it.
+function stampColumn(x, z, opening = null) {
   if (x < 0 || z < 0 || x >= S.nx || z >= S.nz) return;
   for (let y = 1; y <= S.ny; y++) {
-    const k = key(x, y, z);
-    if (type === 'erase') { S.voxels.delete(k); continue; }
-    let t = 'wall';
-    if (type === 'door' && y <= Math.min(DOOR_LEVELS, S.ny)) t = 'door';
-    if (type === 'window' && y >= WIN_FROM && y <= Math.min(WIN_TO, S.ny)) t = 'window';
-    S.voxels.set(k, t);
+    const inOpening = opening && y > opening.sill && y <= opening.sill + opening.h;
+    S.voxels.set(key(x, y, z), inOpening ? opening.type : 'wall');
   }
+}
+function applyColumn(x, z, type) {
+  if (x < 0 || z < 0 || x >= S.nx || z >= S.nz) return;
+  if (type === 'erase') { for (let y = 1; y <= S.ny; y++) S.voxels.delete(key(x, y, z)); return; }
+  stampColumn(x, z);
+}
+
+// What fills a wall column: 'door' > 'window' > 'wall' > null.
+function colType(x, z) {
+  let best = null;
+  const rank = { wall: 1, window: 2, door: 3 };
+  for (let y = 1; y <= S.ny; y++) {
+    const t = S.voxels.get(key(x, y, z));
+    if (rank[t] && (!best || rank[t] > rank[best])) best = t;
+  }
+  return best;
+}
+const isWallish = (x, z) => !!colType(x, z);
+
+// Openings run along the wall: along x if the wall continues left/right.
+function wallDir(x, z) {
+  if (isWallish(x - 1, z) || isWallish(x + 1, z)) return [1, 0];
+  if (isWallish(x, z - 1) || isWallish(x, z + 1)) return [0, 1];
+  return [1, 0];
+}
+
+// Clamp a requested size to what fits in the wall height.
+function fitSize(type, size) {
+  const h = clamp(size.h, 1, S.ny);
+  const sill = type === 'door' ? 0 : clamp(size.sill, 0, S.ny - h);
+  return { w: Math.max(1, size.w), h, sill };
+}
+
+// Places a door/window of the current size centred on (x, z).
+function placeOpening(x, z, type, size = S.openingSize[type], dir = wallDir(x, z), anchor = null) {
+  const f = fitSize(type, size);
+  const [dx, dz] = dir;
+  const start = anchor || [x - dx * Math.floor((f.w - 1) / 2), z - dz * Math.floor((f.w - 1) / 2)];
+  const cells = [];
+  for (let i = 0; i < f.w; i++) {
+    const cx = start[0] + dx * i, cz = start[1] + dz * i;
+    if (!isWallish(cx, cz)) continue;
+    stampColumn(cx, cz, { type, h: f.h, sill: f.sill });
+    cells.push([cx, cz]);
+  }
+  return cells.length ? { type, cells, dir } : null;
+}
+
+// Finds the opening that contains column (x, z), with its size.
+function findOpening(x, z) {
+  const type = colType(x, z);
+  if (type !== 'door' && type !== 'window') return null;
+  const same = (a, b) => colType(a, b) === type;
+  const dir = same(x - 1, z) || same(x + 1, z) ? [1, 0]
+    : same(x, z - 1) || same(x, z + 1) ? [0, 1] : wallDir(x, z);
+  let sx = x, sz = z;
+  while (same(sx - dir[0], sz - dir[1])) { sx -= dir[0]; sz -= dir[1]; }
+  const cells = [];
+  for (let cx = sx, cz = sz; same(cx, cz); cx += dir[0], cz += dir[1]) cells.push([cx, cz]);
+  const ys = [];
+  for (let y = 1; y <= S.ny; y++) if (S.voxels.get(key(sx, y, sz)) === type) ys.push(y);
+  const size = { w: cells.length, h: ys.length, sill: Math.min(...ys) - 1 };
+  return { type, cells, dir, size };
+}
+
+function removeOpening(op) {
+  for (const [x, z] of op.cells) stampColumn(x, z);
+}
+
+// Re-draws a selected opening at a new size, keeping its start point.
+function resizeOpening(op, size) {
+  removeOpening(op);
+  return placeOpening(0, 0, op.type, size, op.dir, op.cells[0]);
 }
 
 function counts() {
@@ -190,29 +262,48 @@ ghost.visible = false;
 scene.add(ghost);
 
 const toWorld = (x, y, z) => new THREE.Vector3(x - S.nx / 2 + 0.5, y + 0.5, z - S.nz / 2 + 0.5);
+const storeyLevels = () => S.ny + 1;               // world levels per storey (slab + walls)
+const totalLevels = () => S.storeys * storeyLevels() + 1;
+
+// The model is ONE typical floor. Upper floors are drawn as copies:
+// floor f sits f × (ny + 1) levels higher, and its floor slab is the
+// slab of the floor below (drawn in floor colour except on the top).
+function toModel(x, yw, z) {
+  const L = storeyLevels();
+  let f = Math.floor(yw / L), y = yw - f * L;
+  if (y === 0 && f > 0) { y = S.ny + 1; f -= 1; }
+  if (f >= S.storeys || yw < 0) return null;
+  return [x, y, z];
+}
 
 function rebuild3d() {
   for (const child of [...voxelGroup.children]) { child.dispose?.(); voxelGroup.remove(child); }
   const buckets = Object.fromEntries(TYPES.map((t) => [t, []]));
-  for (const [k, t] of S.voxels) {
-    const [, y] = parse(k);
-    if (t === 'roof' && !S.showRoof) continue;
-    if (y > S.cutLevel) continue;
-    buckets[t].push(k);
+  const N = S.storeys, L = storeyLevels();
+  for (let f = 0; f < N; f++) {
+    for (const [k, t] of S.voxels) {
+      const [x, y, z] = parse(k);
+      if (f > 0 && y === 0) continue;
+      const yw = y + f * L;
+      if (yw > S.cutLevel) continue;
+      let shown = t;
+      if (t === 'roof' && f < N - 1) shown = 'floor';
+      if (t === 'roof' && f === N - 1 && !S.showRoof) continue;
+      buckets[shown].push([x, yw, z]);
+    }
   }
   const mtx = new THREE.Matrix4();
   for (const t of TYPES) {
-    const keys = buckets[t];
-    if (!keys.length) continue;
-    const mesh = new THREE.InstancedMesh(boxGeo, materials[t], keys.length);
-    keys.forEach((k, i) => {
-      const [x, y, z] = parse(k);
-      mtx.setPosition(toWorld(x, y, z));
+    const cells = buckets[t];
+    if (!cells.length) continue;
+    const mesh = new THREE.InstancedMesh(boxGeo, materials[t], cells.length);
+    cells.forEach((c, i) => {
+      mtx.setPosition(toWorld(...c));
       mesh.setMatrixAt(i, mtx);
     });
     mesh.instanceMatrix.needsUpdate = true;
     mesh.computeBoundingSphere();
-    mesh.userData.keys = keys;
+    mesh.userData.cells = cells;
     if (t === 'window') mesh.renderOrder = 1;
     voxelGroup.add(mesh);
   }
@@ -226,9 +317,10 @@ function rebuild3d() {
 }
 
 function fitCamera() {
-  const span = Math.max(S.nx, S.nz, S.ny * 1.5);
+  const h = S.storeys * storeyLevels();
+  const span = Math.max(S.nx, S.nz, h * 1.5);
   camera.position.set(span * 0.9, span * 0.85, span * 1.25);
-  controls.target.set(0, S.ny * 0.4, 0);
+  controls.target.set(0, h * 0.4, 0);
   controls.update();
 }
 
@@ -246,7 +338,7 @@ renderer.setAnimationLoop(() => {
   renderer.render(scene, camera);
 });
 
-// Picking
+// Picking — returns world cells (for the cursor) and model cells (to edit).
 const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
 function pick(ev) {
@@ -255,7 +347,7 @@ function pick(ev) {
   raycaster.setFromCamera(pointer, camera);
   const hit = raycaster.intersectObjects(voxelGroup.children, false)[0];
   if (hit) {
-    const [x, y, z] = parse(hit.object.userData.keys[hit.instanceId]);
+    const [x, y, z] = hit.object.userData.cells[hit.instanceId];
     const n = hit.face.normal;
     return { cell: [x, y, z], adj: [x + Math.round(n.x), y + Math.round(n.y), z + Math.round(n.z)] };
   }
@@ -267,10 +359,16 @@ function pick(ev) {
   return null;
 }
 
+// → { world: [x,yw,z] for the cursor, model: [x,y,z] to edit } or null
 function targetFor(p, mode) {
   if (!p) return null;
-  if (mode === 'add') return inBounds(...p.adj) && !S.voxels.has(key(...p.adj)) ? p.adj : null;
-  return p.cell;
+  const world = mode === 'add' ? p.adj : p.cell;
+  if (!world) return null;
+  const model = toModel(...world);
+  if (!model || !inBounds(...model)) return null;
+  if (mode === 'add' && S.voxels.has(key(...model))) return null;
+  if (mode !== 'add' && !S.voxels.has(key(...model))) return null;
+  return { world, model };
 }
 
 let downAt = null;
@@ -280,11 +378,13 @@ renderer.domElement.addEventListener('pointermove', (e) => {
   const t = targetFor(pick(e), mode);
   ghost.visible = !!t;
   if (t) {
-    ghost.position.copy(toWorld(...t));
+    ghost.position.copy(toWorld(...t.world));
     ghost.material.color.set(mode === 'remove' ? 0xc0392b : mode === 'paint' ? TYPE_INFO[S.paintType].color : 0x1f2328);
-    const cur = S.voxels.get(key(...t));
+    const cur = S.voxels.get(key(...t.model));
+    const floorNo = Math.floor(t.world[1] / storeyLevels());
     setHud(`${mode === 'add' ? 'Add ' + TYPE_INFO[S.paintType].label : mode === 'remove' ? 'Remove' : 'Paint ' + TYPE_INFO[S.paintType].label}`
-      + ` · cell ${t[0]}, ${t[2]} · level ${t[1]}${cur ? ' · ' + TYPE_INFO[cur].label : ''}`);
+      + ` · cell ${t.model[0]}, ${t.model[2]} · level ${t.model[1]}${cur ? ' · ' + TYPE_INFO[cur].label : ''}`
+      + (S.storeys > 1 ? ` · edits every floor (pointing at ${floorNo === 0 ? 'ground' : 'floor ' + floorNo})` : ''));
   } else setHud('');
 });
 renderer.domElement.addEventListener('pointerleave', () => { ghost.visible = false; setHud(''); });
@@ -296,7 +396,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   const mode = e.shiftKey ? 'remove' : S.tool3d;
   const t = targetFor(pick(e), mode);
   if (!t) return;
-  const k = key(...t);
+  const k = key(...t.model);
   if (mode === 'paint' && S.voxels.get(k) === S.paintType) return;
   pushHistory();
   if (mode === 'add' || mode === 'paint') S.voxels.set(k, S.paintType);
@@ -438,6 +538,34 @@ function drawPlan(ctx, w, h, opts = {}) {
     ctx.strokeRect(X(opts.hover[0]), Y(opts.hover[1]), s, s);
   }
 
+  // door / window marks (D1, W1 …) — same numbering as the schedule
+  const openings = listOpenings();
+  const marks = openingMarks(openings);
+  ctx.font = `700 ${clamp(s * 0.55, 8, 12) * fs}px Inter, sans-serif`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  openings.forEach((op, i) => {
+    const [x0, z0] = op.cells[0], [x1, z1] = op.cells[op.cells.length - 1];
+    const cx = (X(x0) + X(x1 + 1)) / 2, cz = (Y(z0) + Y(z1 + 1)) / 2;
+    const out = op.dir[0] ? [0, z0 < S.nz / 2 ? -1 : 1] : [x0 < S.nx / 2 ? -1 : 1, 0];
+    ctx.fillStyle = op.type === 'door' ? '#8b5a2b' : '#2b6f99';
+    ctx.fillText(marks[i], cx + out[0] * s * 1.1, cz + out[1] * s * 1.1);
+  });
+
+  if (opts.opening) {
+    const cellsSel = opts.opening.cells;
+    const [x0, z0] = cellsSel[0], [x1, z1] = cellsSel[cellsSel.length - 1];
+    ctx.strokeStyle = '#c8572c';
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(X(x0) - 2, Y(z0) - 2, X(x1 + 1) - X(x0) + 4, Y(z1 + 1) - Y(z0) + 4);
+  }
+
+  if (!opts.print && S.storeys > 1) {
+    ctx.font = '600 12px Inter, sans-serif';
+    ctx.fillStyle = '#6b6f76';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillText(`Typical floor — repeated on all ${S.storeys} floors (${storeyName(S.storeys)})`, 12, 10);
+  }
+
   drawDimensions(ctx, L, fs);
   drawNorthAndScale(ctx, w, h, L, fs);
   ctx.restore();
@@ -524,7 +652,7 @@ function drawDimensions(ctx, { s, ox, oy }, fs = 1) {
   ctx.font = `600 ${11 * fs}px Inter, sans-serif`;
   ctx.fillStyle = '#888';
   ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-  ctx.fillText('FRONT', ox + w / 2, oy + h + 10 * fs);
+  ctx.fillText('FRONT', ox + w / 2, oy + h + s * 1.8 + 4 * fs);
 }
 
 function drawNorthAndScale(ctx, W, H, { s }, k = 1) {
@@ -569,7 +697,10 @@ function renderPlan() {
   }
   const ctx = planCanvas.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  planLayout = drawPlan(ctx, w, h, { selected: S.selectedRoom, drag: planDrag, hover: planHover });
+  planLayout = drawPlan(ctx, w, h, {
+    selected: S.selectedRoom, drag: planDrag, hover: planHover,
+    opening: (S.tool2d === 'door' || S.tool2d === 'window') ? S.selectedOpening : null,
+  });
 }
 
 function planCellAt(ev, clampToGrid = false) {
@@ -588,6 +719,7 @@ let paintedThisStroke = null;
 planCanvas.addEventListener('pointerdown', (e) => {
   const c = planCellAt(e);
   if (!c) { S.selectedRoom = null; renderRooms(); renderPlan(); return; }
+  if (S.tool2d === 'door' || S.tool2d === 'window') { openingClick(c); return; }
   planCanvas.setPointerCapture(e.pointerId);
   if (S.tool2d === 'room') {
     planDrag = { x0: c[0], z0: c[1], x1: c[0], z1: c[1] };
@@ -612,7 +744,10 @@ planCanvas.addEventListener('pointermove', (e) => {
     if (painting && c) paintCell(c);
     if (c) {
       const r = roomAt(...c);
-      setHud(`${m(c[0])} m, ${m(c[1])} m${r ? ' · ' + r.name : ''}`);
+      const op = (S.tool2d === 'door' || S.tool2d === 'window') ? findOpening(...c) : null;
+      const hint = op ? ` · ${op.type} ${m(op.size.w)} × ${m(op.size.h)} m — click to edit`
+        : (S.tool2d === 'door' || S.tool2d === 'window') && isWallish(...c) ? ` · click to add a ${S.tool2d}` : '';
+      setHud(`${m(c[0])} m, ${m(c[1])} m${r ? ' · ' + r.name : ''}${hint}`);
     } else setHud('');
   }
   renderPlan();
@@ -649,6 +784,56 @@ planCanvas.addEventListener('pointerup', () => {
 });
 planCanvas.addEventListener('pointerleave', () => { planHover = null; if (!planDrag) setHud(''); renderPlan(); });
 
+// Every door/window in the typical floor, found from the wall columns.
+function listOpenings() {
+  const seen = new Set(), out = [];
+  for (let x = 0; x < S.nx; x++) for (let z = 0; z < S.nz; z++) {
+    if (seen.has(x + ',' + z)) continue;
+    const op = findOpening(x, z);
+    if (!op) continue;
+    op.cells.forEach(([a, b]) => seen.add(a + ',' + b));
+    out.push(op);
+  }
+  return out;
+}
+
+// Marks grouped by type and size, numbered like the schedule (D1, D2, W1 …).
+const sizeKey = (type, w, h, sill) => `${type}|${w}|${h}|${sill}`;
+function openingMarks(openings) {
+  const keys = [...new Set(openings.map((o) => sizeKey(o.type, o.size.w, o.size.h, o.size.sill)))]
+    .map((k) => k.split('|')).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0) || a[1] - b[1] || a[2] - b[2] || a[3] - b[3]);
+  const n = { door: 0, window: 0 }, mark = {};
+  for (const k of keys) mark[k.join('|')] = `${k[0] === 'door' ? 'D' : 'W'}${++n[k[0]]}`;
+  return openings.map((o) => mark[sizeKey(o.type, o.size.w, o.size.h, o.size.sill)]);
+}
+
+const storeyName = (n) => (n === 1 ? 'G' : `G+${n - 1}`);
+
+// Door/window tool: click an opening to select it, or a wall to add one.
+function openingClick([x, z]) {
+  const existing = findOpening(x, z);
+  if (existing) {
+    selectOpening(existing);
+  } else if (isWallish(x, z)) {
+    pushHistory();
+    const op = placeOpening(x, z, S.tool2d);
+    if (op) selectOpening(findOpening(...op.cells[0]));
+    onModelChanged();
+  } else {
+    setHud(`Click on a wall to place a ${S.tool2d}.`);
+  }
+  renderPlan();
+}
+
+function selectOpening(op) {
+  S.selectedOpening = op;
+  if (op) {
+    if (S.tool2d !== op.type) setTool2d(op.type);
+    S.openingSize[op.type] = { ...op.size };
+  }
+  renderOpeningPanel();
+}
+
 // Paints every cell between the previous pointer cell and this one,
 // so fast drags still leave a continuous wall.
 let lastPaint = null;
@@ -680,7 +865,7 @@ function renderRooms() {
     if (r.id === S.selectedRoom) li.classList.add('selected');
     li.innerHTML = `<span class="dot" style="background:${r.color}"></span>
       <input list="roomNames" aria-label="Room name">
-      <span class="area">${area.toFixed(1)} m²</span>
+      <span class="area">${area.toFixed(1)} m²<small>${inr0.format(area * 10.7639)} sq ft</small></span>
       <button class="del" title="Delete room" aria-label="Delete room">×</button>`;
     const input = li.querySelector('input');
     input.value = r.name;
@@ -707,6 +892,8 @@ function markSelected() {
 let estimateTimer = null;
 let estimateSeq = 0;
 let DEFAULT_RATES = {};
+let RATE_UNITS = {};   // key → [{unit, factor}]
+let PRESETS = {};
 function scheduleEstimate() {
   clearTimeout(estimateTimer);
   estimateTimer = setTimeout(refreshEstimate, 300);
@@ -717,7 +904,10 @@ const voxelList = () => [...S.voxels].map(([k, t]) => [...parse(k), t]);
 async function refreshEstimate() {
   const seq = ++estimateSeq;
   if (!S.voxels.size) { S.estimate = null; renderEstimate(); return null; }
-  const body = { voxels: voxelList(), rooms: S.rooms.map((r) => r.name), rates: S.rates };
+  const body = {
+    voxels: voxelList(), rooms: S.rooms.map((r) => r.name), rates: S.rates,
+    options: { storeys: S.storeys, internal_wall: S.internalWall },
+  };
   const st = $('stateSelect').value;
   const budget = parseFloat($('budget').value);
   if (st) body.state = st;
@@ -759,7 +949,7 @@ function renderEstimate() {
   const e = S.estimate;
   if (!e) {
     $('grandTotal').textContent = '—';
-    for (const id of ['billBody', 'sectionBody', 'optimizer', 'benchmark', 'assumptions', 'scheduleTable']) $(id).innerHTML = '';
+    for (const id of ['billBody', 'sectionBody', 'optimizer', 'benchmark', 'assumptions', 'scheduleTable', 'stageBody']) $(id).innerHTML = '';
     return;
   }
   const s = e.summary;
@@ -789,10 +979,14 @@ function renderEstimate() {
 
   $('assumptions').innerHTML = e.assumptions.map((a) => `<li>${esc(a)}</li>`).join('');
 
+  $('stageBody').innerHTML = e.stages.map((st, i) =>
+    `<tr><td>${i + 1}. ${esc(st.stage)}</td><td class="num">${st.percent}%</td><td class="num">₹${inr0.format(st.amount)}</td></tr>`).join('');
+
   $('scheduleTable').innerHTML = e.schedule.length
-    ? `<thead><tr><th>Type</th><th class="num">W × H (m)</th><th class="num">Nos</th></tr></thead><tbody>`
+    ? `<thead><tr><th>Mark</th><th class="num">W × H (m)</th><th class="num">Sill</th><th class="num">Nos/floor</th></tr></thead><tbody>`
       + e.schedule.map((o, i) => `<tr><td>${scheduleMarks(e.schedule)[i]} · ${o.type}</td>
-        <td class="num">${o.width_m} × ${o.height_m}</td><td class="num">${o.count}</td></tr>`).join('') + '</tbody>'
+        <td class="num">${o.width_m} × ${o.height_m}</td><td class="num">${o.type === 'door' ? '—' : o.sill_m}</td>
+        <td class="num">${o.count}</td></tr>`).join('') + '</tbody>'
     : '<tbody><tr><td class="muted">No doors or windows yet.</td></tr></tbody>';
 
   const o = e.optimization;
@@ -817,6 +1011,22 @@ const RATE_GROUPS = [
   ['material', 'Materials'], ['openings', 'Doors & windows'], ['services', 'Services'],
   ['earthwork', 'Earthwork'], ['labour', 'Labour'], ['margin', 'Margins'], ['alternative', 'Cheaper alternatives'],
 ];
+// How many base units one `unit` holds (e.g. sand: 1 brass = 2.83 m³).
+const unitFactor = (k, unit) => (RATE_UNITS[k] || []).find((u) => u.unit === unit)?.factor ?? 1;
+// Current override as {rate, unit}, or null; older saves stored plain numbers.
+function rateOverride(k) {
+  const v = S.rates[k];
+  if (v == null) return null;
+  return typeof v === 'number' ? { rate: v, unit: DEFAULT_RATES[k].unit } : v;
+}
+const roundRate = (v) => Math.round(v * 100) / 100;
+
+function setRate(k, rate, unit) {
+  const d = DEFAULT_RATES[k];
+  const same = unit === d.unit && Math.abs(rate - d.rate) < 1e-9;
+  if (!(rate >= 0) || same) delete S.rates[k]; else S.rates[k] = { rate, unit };
+}
+
 function renderRates() {
   const form = $('ratesForm');
   form.innerHTML = '';
@@ -826,28 +1036,127 @@ function renderRates() {
     form.insertAdjacentHTML('beforeend', `<h4>${title}</h4>`);
     for (const k of keys) {
       const d = DEFAULT_RATES[k];
-      const val = S.rates[k] ?? d.rate;
+      const ov = rateOverride(k);
+      let unit = ov?.unit ?? d.unit;
       const label = document.createElement('label');
-      label.innerHTML = `${esc(d.label)}<small>${d.unit === '%' ? 'percent' : `₹ per ${esc(d.unit)}`}</small>`;
+      label.innerHTML = `${esc(d.label)}<small>default ₹${inr0.format(d.rate)} / ${esc(d.unit)}</small>`;
       const input = document.createElement('input');
-      input.type = 'number'; input.min = '0'; input.step = 'any'; input.value = val;
-      input.setAttribute('aria-label', d.label);
+      input.type = 'number'; input.min = '0'; input.step = 'any';
+      input.value = ov ? ov.rate : d.rate;
+      input.setAttribute('aria-label', `${d.label} rate`);
       input.classList.toggle('changed', k in S.rates);
-      input.addEventListener('input', () => {
-        const v = parseFloat(input.value);
-        if (!(v >= 0) || v === d.rate) delete S.rates[k]; else S.rates[k] = v;
+      const units = RATE_UNITS[k] || [{ unit: d.unit, factor: 1 }];
+      let unitEl;
+      if (units.length > 1) {
+        unitEl = document.createElement('select');
+        unitEl.setAttribute('aria-label', `${d.label} unit`);
+        unitEl.innerHTML = units.map((u) => `<option value="${esc(u.unit)}">${d.unit === '%' ? '%' : `per ${esc(u.unit)}`}</option>`).join('');
+        unitEl.value = unit;
+        // Switching unit converts the price so it still means the same thing.
+        unitEl.addEventListener('change', () => {
+          const v = parseFloat(input.value);
+          const base = (v >= 0 ? v : d.rate) / unitFactor(k, unit);
+          unit = unitEl.value;
+          input.value = roundRate(base * unitFactor(k, unit));
+          commit();
+        });
+      } else {
+        unitEl = document.createElement('span');
+        unitEl.className = 'unit-fixed';
+        unitEl.textContent = d.unit === '%' ? '%' : `per ${d.unit}`;
+      }
+      const commit = () => {
+        setRate(k, parseFloat(input.value), unit);
         input.classList.toggle('changed', k in S.rates);
-        ratesChangedNote();
+        ratesChangedNote(); markPreset();
         scheduleEstimate(); save();
-      });
-      form.append(label, input);
+      };
+      input.addEventListener('input', commit);
+      form.append(label, input, unitEl);
     }
   }
-  ratesChangedNote();
+  ratesChangedNote(); markPreset();
 }
 function ratesChangedNote() {
   const n = Object.keys(S.rates).length;
   $('ratesChanged').textContent = n ? `· ${n} changed` : '';
+}
+
+// Finish presets only touch the keys they list; "standard" resets them.
+function applyPreset(name) {
+  const finishKeys = new Set(Object.values(PRESETS).flatMap((p) => Object.keys(p.rates)));
+  for (const k of finishKeys) delete S.rates[k];
+  for (const [k, v] of Object.entries(PRESETS[name]?.rates || {})) setRate(k, v, DEFAULT_RATES[k].unit);
+  renderRates(); scheduleEstimate(); save();
+}
+function currentPreset() {
+  for (const [name, p] of Object.entries(PRESETS)) {
+    const finishKeys = new Set(Object.values(PRESETS).flatMap((q) => Object.keys(q.rates)));
+    const ok = [...finishKeys].every((k) => {
+      const want = p.rates[k] ?? DEFAULT_RATES[k].rate;
+      const ov = rateOverride(k);
+      const have = ov ? ov.rate / unitFactor(k, ov.unit) : DEFAULT_RATES[k].rate;
+      return Math.abs(want - have) < 0.01;
+    });
+    if (ok) return name;
+  }
+  return null;
+}
+function markPreset() {
+  const cur = currentPreset();
+  document.querySelectorAll('#presets button').forEach((b) => b.classList.toggle('active', b.dataset.preset === cur));
+}
+
+// ── Door / window size panel ────────────────────────────────
+const sizeOptions = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+const fmtM = (blocks) => `${m(blocks)} m`;
+function fillSelect(el, values, current, label = fmtM) {
+  el.innerHTML = values.map((v) => `<option value="${v}">${label(v)}</option>`).join('');
+  el.value = values.includes(current) ? current : values[values.length - 1];
+}
+function renderOpeningPanel() {
+  const type = S.tool2d;
+  const panel = $('openingPanel');
+  panel.hidden = !(type === 'door' || type === 'window');
+  if (panel.hidden) return;
+  const sel = S.selectedOpening && S.selectedOpening.type === type ? S.selectedOpening : null;
+  const size = fitSize(type, S.openingSize[type]);
+  $('openingTitle').textContent = sel ? `Selected ${type} — change its size` : `New ${type} size`;
+  fillSelect($('opW'), sizeOptions(2, Math.min(12, Math.max(S.nx, S.nz))), size.w);
+  if (type === 'door') {
+    fillSelect($('opH'), sizeOptions(6, Math.max(6, S.ny)).filter((h) => h <= S.ny), size.h);
+    $('opSillWrap').hidden = true;
+  } else {
+    fillSelect($('opH'), sizeOptions(2, Math.min(8, S.ny - 1)), size.h);
+    fillSelect($('opSill'), sizeOptions(0, Math.max(0, S.ny - size.h)), size.sill);
+    $('opSillWrap').hidden = false;
+  }
+  const head = size.sill + size.h;
+  $('openingNote').textContent = sel
+    ? `${fmtM(size.w)} wide × ${fmtM(size.h)} high${type === 'window' ? `, sill ${fmtM(size.sill)}, head ${fmtM(head)}` : ''}. Sizes snap to 0.3 m.`
+    : `Click a wall to place it, or click an existing ${type} to edit it. Sizes snap to 0.3 m.`;
+  $('opRemove').hidden = !sel;
+}
+function onOpeningSizeChange() {
+  const type = S.tool2d;
+  const size = { w: +$('opW').value, h: +$('opH').value, sill: type === 'door' ? 0 : +$('opSill').value };
+  S.openingSize[type] = fitSize(type, size);
+  const sel = S.selectedOpening && S.selectedOpening.type === type ? S.selectedOpening : null;
+  if (sel) {
+    pushHistory();
+    const op = resizeOpening(sel, S.openingSize[type]);
+    S.selectedOpening = op ? findOpening(...op.cells[0]) : null;
+    onModelChanged();
+  }
+  renderOpeningPanel();
+}
+function setTool2d(t) {
+  S.tool2d = t;
+  $('tool2d').querySelectorAll('button').forEach((x) => x.classList.toggle('active', x.dataset.tool === t));
+  $('tool2dHint').textContent = TOOL2D_HINTS[t];
+  if (S.selectedOpening && S.selectedOpening.type !== t) S.selectedOpening = null;
+  renderOpeningPanel();
+  renderPlan();
 }
 
 // ============================================================
@@ -904,7 +1213,7 @@ function sectionTitle(doc, text, y) {
 function addPlanPage(doc, { first = false } = {}) {
   if (!first) doc.addPage('a4', 'landscape');
   const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight();
-  const top = pdfHeader(doc, '2D Floor Plan');
+  const top = pdfHeader(doc, S.storeys > 1 ? `Typical Floor Plan (${storeyName(S.storeys)}, all floors alike)` : '2D Floor Plan');
 
   const imgWmm = W * 0.64, imgHmm = H - top - 16;
   const pxPerMm = 8;
@@ -918,19 +1227,19 @@ function addPlanPage(doc, { first = false } = {}) {
   const left = 14 + imgWmm + 8;
   const rooms = S.rooms.map((r, i) => {
     const w = r.x1 - r.x0 + 1, h = r.z1 - r.z0 + 1;
-    return [i + 1, t(r.name), `${m(w)} x ${m(h)}`, (w * h * CELL_AREA).toFixed(2)];
+    return [i + 1, t(r.name), `${m(w)} x ${m(h)}`, (w * h * CELL_AREA).toFixed(2), (w * h * CELL_AREA * 10.7639).toFixed(0)];
   });
   const total = S.rooms.reduce((a, r) => a + (r.x1 - r.x0 + 1) * (r.z1 - r.z0 + 1) * CELL_AREA, 0);
   doc.setFont('helvetica', 'bold'); doc.setFontSize(11);
   doc.text('Room schedule', left, top + 4);
   doc.autoTable({
     startY: top + 7, margin: { left, right: 14 },
-    head: [['#', 'Room', 'Size (m)', 'Area (m2)']],
-    body: rooms.length ? rooms : [['', 'No rooms marked', '', '']],
-    foot: rooms.length ? [['', 'Total room area', '', total.toFixed(2)]] : undefined,
+    head: [['#', 'Room', 'Size (m)', 'Area (m2)', 'sq ft']],
+    body: rooms.length ? rooms : [['', 'No rooms marked', '', '', '']],
+    foot: rooms.length ? [['', 'Total room area', '', total.toFixed(2), (total * 10.7639).toFixed(0)]] : undefined,
     theme: 'grid', styles: { fontSize: 8.5, cellPadding: 1.6 },
     headStyles: { fillColor: [31, 35, 40] }, footStyles: { fillColor: [244, 242, 238], textColor: 20 },
-    columnStyles: { 0: { cellWidth: 7 }, 3: { halign: 'right' } },
+    columnStyles: { 0: { cellWidth: 7 }, 3: { halign: 'right' }, 4: { halign: 'right' } },
   });
 
   const sched = S.estimate?.schedule || [];
@@ -940,8 +1249,8 @@ function addPlanPage(doc, { first = false } = {}) {
     doc.text('Door & window schedule', left, y);
     doc.autoTable({
       startY: y + 3, margin: { left, right: 14 },
-      head: [['Mark', 'Type', 'W x H (m)', 'Nos']],
-      body: sched.map((o, i) => [scheduleMarks(sched)[i], o.type, `${o.width_m} x ${o.height_m}`, o.count]),
+      head: [['Mark', 'Type', 'W x H (m)', 'Sill (m)', 'Nos']],
+      body: sched.map((o, i) => [scheduleMarks(sched)[i], o.type, `${o.width_m} x ${o.height_m}`, o.type === 'door' ? '-' : o.sill_m, o.count]),
       theme: 'grid', styles: { fontSize: 8.5, cellPadding: 1.6 }, headStyles: { fillColor: [31, 35, 40] },
       columnStyles: { 3: { halign: 'right' } },
     });
@@ -954,8 +1263,9 @@ function addPlanPage(doc, { first = false } = {}) {
     startY: y + 3, margin: { left, right: 14 }, theme: 'plain', styles: { fontSize: 8.5, cellPadding: 1.2 },
     body: [
       ['Footprint', `${m(S.nx)} x ${m(S.nz)} m`],
-      ['Built-up area', `${(S.nx * S.nz * CELL_AREA).toFixed(2)} m2 (${(S.nx * S.nz * CELL_AREA * 10.7639).toFixed(0)} sq ft)`],
-      ['Wall height', `${m(S.ny)} m`],
+      ['Floors', `${storeyName(S.storeys)} (${S.storeys} floor${S.storeys > 1 ? 's' : ''})`],
+      ['Built-up area', S.estimate ? `${S.estimate.summary.built_up_m2} m2 (${inr0.format(S.estimate.summary.built_up_sqft)} sq ft) total` : '-'],
+      ['Wall height', `${m(S.ny)} m per floor`],
     ],
     columnStyles: { 0: { textColor: 110 } },
   });
@@ -1000,9 +1310,10 @@ async function exportBoqPdf() {
     columnStyles: { 0: { textColor: 110, cellWidth: 34 }, 2: { textColor: 110, cellWidth: 34 } },
     body: [
       ['Project', t(projectName()), 'Pricing region', s.state ? t(`${s.state} (x${s.regional_multiplier})`) : 'Base (national)'],
-      ['Footprint', `${m(S.nx)} x ${m(S.nz)} m`, 'Wall height', `${m(S.ny)} m`],
-      ['Built-up area', `${s.built_up_m2} m2 (${inr0.format(s.built_up_sqft)} sq ft)`, 'Rooms', String(S.rooms.length)],
-      ['Structure', `RCC frame, ${e.geometry.columns} columns`, 'Cost per sq ft', rs(s.cost_per_sqft)],
+      ['Footprint', `${m(S.nx)} x ${m(S.nz)} m`, 'Floors', `${storeyName(s.storeys)}, ${m(S.ny)} m walls`],
+      ['Built-up area', `${s.built_up_m2} m2 (${inr0.format(s.built_up_sqft)} sq ft)`, 'Rooms per floor', String(S.rooms.length)],
+      ['Structure', `RCC frame, ${e.geometry.columns} columns`, 'Inner walls', `${Math.round(S.internalWall * 1000)} mm`],
+      ['Cost per sq ft', rs(s.cost_per_sqft), 'Typical range', `Rs. ${inr0.format(s.benchmark_per_sqft.low)} - ${inr0.format(s.benchmark_per_sqft.high)}`],
     ],
   });
 
@@ -1018,6 +1329,14 @@ async function exportBoqPdf() {
     foot: [['TOTAL ESTIMATED COST', inr.format(s.total)]],
     footStyles: { fillColor: [244, 242, 238], textColor: 20, fontStyle: 'bold' },
     columnStyles: { 1: { halign: 'right' } },
+  });
+
+  y = sectionTitle(doc, 'Payment schedule (stage-wise)', doc.lastAutoTable.finalY + 8);
+  doc.autoTable({
+    ...tbl, startY: y + 2,
+    head: [['#', 'Stage', '%', 'Amount (Rs.)', 'Cumulative (Rs.)']],
+    body: e.stages.map((st, i) => [i + 1, t(st.stage), `${st.percent}%`, inr.format(st.amount), inr.format(st.cumulative)]),
+    columnStyles: { 0: { cellWidth: 8 }, 2: { halign: 'right' }, 3: { halign: 'right' }, 4: { halign: 'right' } },
   });
 
   y = sectionTitle(doc, 'Materials to procure', doc.lastAutoTable.finalY + 8);
@@ -1046,9 +1365,10 @@ async function exportBoqPdf() {
     y = sectionTitle(doc, 'Door & window schedule', doc.lastAutoTable.finalY + 8);
     doc.autoTable({
       ...tbl, startY: y + 2,
-      head: [['Mark', 'Type', 'Width (m)', 'Height (m)', 'Nos']],
-      body: e.schedule.map((x, i) => [scheduleMarks(e.schedule)[i], x.type, x.width_m, x.height_m, x.count]),
-      columnStyles: { 2: { halign: 'right' }, 3: { halign: 'right' }, 4: { halign: 'right' } },
+      head: [['Mark', 'Type', 'Width (m)', 'Height (m)', 'Sill (m)', 'Nos per floor', 'Total nos']],
+      body: e.schedule.map((x, i) => [scheduleMarks(e.schedule)[i], x.type, x.width_m, x.height_m,
+        x.type === 'door' ? '-' : x.sill_m, x.count, x.count * s.storeys]),
+      columnStyles: { 2: { halign: 'right' }, 3: { halign: 'right' }, 4: { halign: 'right' }, 5: { halign: 'right' }, 6: { halign: 'right' } },
     });
   }
 
@@ -1086,12 +1406,65 @@ async function exportBoqPdf() {
   doc.save(`${slug()}-bill-of-quantities.pdf`);
 }
 
+// ── Excel-friendly CSV of the whole estimate ────────────────
+async function exportCsv() {
+  clearTimeout(estimateTimer);
+  const e = await refreshEstimate();
+  if (!e) { alert('Could not calculate the estimate. Make sure the server is running.'); return; }
+  const s = e.summary;
+  const rows = [];
+  const cell = (v) => {
+    const str = String(v ?? '');
+    return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+  };
+  const add = (...r) => rows.push(r.map(cell).join(','));
+  add('ArchiTech estimate', projectName());
+  add('Floors', storeyName(s.storeys), 'Built-up area (sq ft)', s.built_up_sqft, 'Region', s.state || 'Base');
+  add('Total (Rs)', s.total, 'Cost per sq ft (Rs)', s.cost_per_sqft);
+  add();
+  add('BILL OF QUANTITIES');
+  add('Section', 'Item', 'Qty', 'Unit', 'Amount (Rs)');
+  for (const sec of e.sections) for (const it of sec.items) add(sec.name, it.description, it.qty, it.unit, it.amount);
+  add('', `Contractor overhead & profit ${s.contractor_percent}%`, '', '', s.contractor);
+  add('', `Contingency ${s.contingency_percent}%`, '', '', s.contingency);
+  add('', 'TOTAL', '', '', s.total);
+  add();
+  add('MATERIALS TO PROCURE');
+  add('Material', 'Quantity', 'Unit', 'Rate (Rs)', 'Amount (Rs)');
+  for (const m of e.materials) add(m.name, m.quantity, m.unit, m.rate, m.amount);
+  add();
+  add('DOOR & WINDOW SCHEDULE (per floor)');
+  add('Mark', 'Type', 'Width (m)', 'Height (m)', 'Sill (m)', 'Nos');
+  e.schedule.forEach((o, i) => add(scheduleMarks(e.schedule)[i], o.type, o.width_m, o.height_m, o.sill_m, o.count));
+  add();
+  add('PAYMENT SCHEDULE');
+  add('Stage', 'Percent', 'Amount (Rs)', 'Cumulative (Rs)');
+  for (const st of e.stages) add(st.stage, st.percent, st.amount, st.cumulative);
+  add();
+  add('ROOMS (typical floor)');
+  add('Room', 'Size (m)', 'Area (m2)', 'Area (sq ft)');
+  for (const r of S.rooms) {
+    const w = r.x1 - r.x0 + 1, h = r.z1 - r.z0 + 1, a = w * h * CELL_AREA;
+    add(r.name, `${m(w)} x ${m(h)}`, a.toFixed(2), (a * 10.7639).toFixed(0));
+  }
+  add();
+  add('Indicative estimate - not a structural design or sanctioned plan.');
+  // BOM so Excel reads the ₹ and other symbols correctly.
+  const blob = new Blob(['﻿' + rows.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${slug()}-boq.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
 // ── Project files (share with a contractor, or keep a backup) ──
 function projectData() {
   return {
     app: 'ArchiTech', version: 1, name: projectName(),
     nx: S.nx, nz: S.nz, ny: S.ny, v: [...S.voxels], rooms: S.rooms,
     state: $('stateSelect').value, budget: $('budget').value, rates: S.rates,
+    storeys: S.storeys, internalWall: S.internalWall, openingSize: S.openingSize,
   };
 }
 function saveProjectFile() {
@@ -1109,16 +1482,26 @@ function applyProject(d) {
   S.voxels = new Map(d.v.filter(([k, ty]) => typeof k === 'string' && ok.has(ty) && inBounds(...parse(k))));
   S.rooms = Array.isArray(d.rooms) ? d.rooms.filter((r) => r && typeof r.name === 'string'
     && ['x0', 'z0', 'x1', 'z1'].every((k) => Number.isInteger(r[k]))) : [];
-  S.rates = d.rates && typeof d.rates === 'object' ? Object.fromEntries(
-    Object.entries(d.rates).filter(([k, v]) => k in DEFAULT_RATES && typeof v === 'number' && v >= 0)) : {};
+  const validRate = (k, v) => k in DEFAULT_RATES && (
+    (typeof v === 'number' && v >= 0)
+    || (v && typeof v.rate === 'number' && v.rate >= 0 && (RATE_UNITS[k] || []).some((u) => u.unit === v.unit)));
+  S.rates = d.rates && typeof d.rates === 'object'
+    ? Object.fromEntries(Object.entries(d.rates).filter(([k, v]) => validRate(k, v))) : {};
+  S.storeys = clamp(parseInt(d.storeys, 10) || 1, 1, 4);
+  S.internalWall = d.internalWall === 0.23 ? 0.23 : 0.115;
+  if (d.openingSize?.door && d.openingSize?.window) {
+    S.openingSize = { door: fitSize('door', d.openingSize.door), window: fitSize('window', d.openingSize.window) };
+  }
+  S.selectedOpening = null;
   if (d.name) $('projectName').value = d.name;
   $('budget').value = d.budget || '';
   if (d.state !== undefined) $('stateSelect').value = d.state;
-  S.cutLevel = S.ny + 1;
+  S.cutLevel = totalLevels();
   S.selectedRoom = null;
   S.history = [];
   syncControls();
   renderRates();
+  renderOpeningPanel();
   onModelChanged({ refit: true });
 }
 
@@ -1133,7 +1516,8 @@ function onModelChanged({ refit = false } = {}) {
   renderCounts();
   scheduleEstimate();
   $('undoBtn').disabled = !S.history.length;
-  $('gridNote').textContent = `${S.nx} × ${S.nz} blocks, ${S.ny} wall levels · 1 block = ${VOXEL_M} m`;
+  $('gridNote').textContent = `${S.nx} × ${S.nz} blocks, ${S.ny} wall levels${S.storeys > 1 ? ` × ${S.storeys} floors` : ''} · 1 block = ${VOXEL_M} m`;
+  if (S.selectedOpening && !findOpening(...S.selectedOpening.cells[0])) { S.selectedOpening = null; renderOpeningPanel(); }
   save();
 }
 
@@ -1141,10 +1525,13 @@ function syncControls() {
   $('dimL').value = m(S.nx);
   $('dimW').value = m(S.nz);
   $('dimH').value = m(S.ny);
+  $('storeys').value = String(S.storeys);
+  $('internalWall').value = String(S.internalWall);
   const cut = $('cutLevel');
-  cut.max = S.ny + 1;
+  cut.max = totalLevels();
+  S.cutLevel = Math.min(S.cutLevel, totalLevels());
   cut.value = S.cutLevel;
-  $('cutVal').textContent = S.cutLevel >= S.ny + 1 ? '(all)' : `${S.cutLevel} (${m(S.cutLevel + 1)} m)`;
+  $('cutVal').textContent = S.cutLevel >= totalLevels() ? '(all)' : `${S.cutLevel} (${m(S.cutLevel + 1)} m)`;
 }
 
 function setView(v) {
@@ -1161,8 +1548,8 @@ function setView(v) {
 const TOOL2D_HINTS = {
   room: 'Drag a rectangle to mark a room, then name it in the list. Click a room to select it.',
   wall: 'Click or drag to build full-height walls.',
-  door: `Click or drag on a wall to make a ${m(DOOR_LEVELS)} m high door opening.`,
-  window: 'Click or drag on a wall to add a window (0.9 m sill, 2.1 m head).',
+  door: 'Click a wall to add a door, or click a door to change its size.',
+  window: 'Click a wall to add a window, or click a window to change its size.',
   erase: 'Click or drag to remove walls, doors and windows.',
 };
 
@@ -1196,8 +1583,26 @@ function initUI() {
     onPick(b.dataset.tool);
   });
   seg('tool3d', (t) => { S.tool3d = t; });
-  seg('tool2d', (t) => { S.tool2d = t; $('tool2dHint').textContent = TOOL2D_HINTS[t]; });
+  seg('tool2d', (t) => setTool2d(t));
   $('tool2dHint').textContent = TOOL2D_HINTS[S.tool2d];
+  for (const id of ['opW', 'opH', 'opSill']) $(id).addEventListener('change', onOpeningSizeChange);
+  $('opRemove').addEventListener('click', () => {
+    if (!S.selectedOpening) return;
+    pushHistory();
+    removeOpening(S.selectedOpening);
+    S.selectedOpening = null;
+    renderOpeningPanel();
+    onModelChanged();
+  });
+  $('presets').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) applyPreset(b.dataset.preset); });
+  $('storeys').addEventListener('change', (e) => {
+    S.storeys = clamp(parseInt(e.target.value, 10) || 1, 1, 4);
+    S.cutLevel = totalLevels();
+    syncControls();
+    onModelChanged({ refit: true });
+  });
+  $('internalWall').addEventListener('change', (e) => { S.internalWall = +e.target.value; scheduleEstimate(); save(); });
+  $('csvBtn').addEventListener('click', exportCsv);
 
   document.querySelectorAll('.tabs [role=tab]').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
   $('fitBtn').addEventListener('click', () => { if (S.view === '3d') fitCamera(); else renderPlan(); });
@@ -1241,6 +1646,11 @@ function initUI() {
     if (typing || e.metaKey || e.ctrlKey) return;
     const i = Number(e.key);
     if (i >= 1 && i <= 5) setType(TYPES[i - 1]);
+    if ((e.key === 'Delete' || e.key === 'Backspace') && S.selectedOpening && S.view === '2d'
+      && (S.tool2d === 'door' || S.tool2d === 'window')) {
+      $('opRemove').click();
+      return;
+    }
     if ((e.key === 'Delete' || e.key === 'Backspace') && S.selectedRoom && S.view === '2d') {
       pushHistory();
       S.rooms = S.rooms.filter((r) => r.id !== S.selectedRoom);
@@ -1268,7 +1678,10 @@ async function loadStates(selected) {
 }
 
 async function loadRates() {
-  try { DEFAULT_RATES = (await (await fetch('/rates')).json()).rates; } catch { DEFAULT_RATES = {}; }
+  try {
+    const d = await (await fetch('/rates')).json();
+    DEFAULT_RATES = d.rates; RATE_UNITS = d.units || {}; PRESETS = d.presets || {};
+  } catch { DEFAULT_RATES = {}; }
 }
 
 // ── Boot ────────────────────────────────────────────────────
