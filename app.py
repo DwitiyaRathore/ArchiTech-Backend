@@ -13,15 +13,18 @@
 # requests from the browser.
 # "request" lets us READ the data the frontend sends us.
 # "jsonify" converts Python dictionaries into JSON responses.
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, send_from_directory
 
 # Import Dwiti's functions — exact names, no changes.
 from bill_generator import generate_bill
 from materials_db import MATERIALS
 
 # Import your own functions from Module 1 and 2.
-from regional_prices import adjust_for_region
+from regional_prices import adjust_for_region, STATE_MULTIPLIERS
 from budget_optimizer import optimize_budget
+
+# Detailed, geometry-based estimate used by the editor.
+from estimator import DEFAULT_RATES, estimate_detailed, validate_detailed_request
 
 
 # ── CREATE THE FLASK APP ─────────────────────────────────────
@@ -29,7 +32,25 @@ from budget_optimizer import optimize_budget
 # This creates the Flask application object.
 # "__name__" is a built-in Python variable that just means
 # "this current file". Flask needs it to set itself up.
-app = Flask(__name__)
+#
+# "static_folder" tells Flask where the frontend files live
+# (index.html, app.js, style.css). Flask serves them for us,
+# so the whole app runs from one command: python app.py
+app = Flask(__name__, static_folder="static", static_url_path="/static")
+
+# Keep dictionaries in the order we wrote them (e.g. rates grouped by type).
+app.json.sort_keys = False
+
+
+# ============================================================
+# ROUTE 0 — GET /   (the frontend)
+# ============================================================
+
+# When the user opens http://localhost:5000 in the browser,
+# send them the 3D editor page.
+@app.route("/", methods=["GET"])
+def index():
+    return send_from_directory(app.static_folder, "index.html")
 
 
 # ============================================================
@@ -292,6 +313,141 @@ def materials():
 
 
 # ============================================================
+# ROUTE 6 — GET /states
+# ============================================================
+
+# The frontend uses this to fill the "State" dropdown, so the
+# list of states only lives in one place (regional_prices.py).
+@app.route("/states", methods=["GET"])
+def states():
+    return jsonify({
+        "states": [
+            {"name": name, "multiplier": multiplier}
+            for name, multiplier in STATE_MULTIPLIERS.items()
+        ]
+    }), 200
+
+
+# ============================================================
+# ROUTE 7 — POST /estimate
+# ============================================================
+
+# One call that does everything the editor needs on each change:
+#   1. base bill from the voxel counts
+#   2. regional adjustment  (only if "state" is sent)
+#   3. budget optimization  (only if "budget" is sent)
+#
+# Request:  {"voxels": {...}, "state": "Delhi", "budget": 250000}
+# Response: {"bill": {...}, "optimization": {...} or null}
+@app.route("/estimate", methods=["POST"])
+def estimate():
+
+    data = request.get_json(silent=True)
+
+    if data is None:
+        return jsonify({"error": "Request body must be valid JSON."}), 400
+
+    voxels = data.get("voxels")
+    state  = data.get("state")
+    budget = data.get("budget")
+
+    error = validate_voxels(voxels)
+    if error:
+        return jsonify({"error": error}), 400
+
+    # "state" and "budget" are optional here, but if they are
+    # sent they must be valid.
+    if state is not None and not isinstance(state, str):
+        return jsonify({"error": "State must be a text string like 'Maharashtra'."}), 400
+
+    # "bool" is a subclass of int in Python, so we rule it out explicitly.
+    if budget is not None and (
+        isinstance(budget, bool)
+        or not isinstance(budget, (int, float))
+        or budget <= 0
+    ):
+        return jsonify({"error": "Budget must be a positive number in INR."}), 400
+
+    try:
+        bill = generate_bill(voxels)
+
+        if state:
+            bill = adjust_for_region(bill, state)
+            if "error" in bill:
+                return jsonify(bill), 400
+
+        optimization = None
+        if budget is not None:
+            optimization = optimize_budget(bill, budget)
+            if "error" in optimization:
+                return jsonify(optimization), 400
+
+        return jsonify({"bill": bill, "optimization": optimization}), 200
+
+    except Exception as e:
+        return jsonify({"error": "Estimate failed.", "detail": str(e)}), 500
+
+
+# ============================================================
+# ROUTE 8 — GET /rates
+# ============================================================
+
+# Default unit rates, so the frontend can show and edit them.
+@app.route("/rates", methods=["GET"])
+def rates():
+    return jsonify({"rates": DEFAULT_RATES}), 200
+
+
+# ============================================================
+# ROUTE 9 — POST /estimate/detailed
+# ============================================================
+
+# The full, geometry-based estimate (see estimator.py).
+#
+# Request:
+#   {"voxels": [[x, y, z, "wall"], ...],
+#    "rooms":  ["Kitchen", "Bedroom"],        optional
+#    "state":  "Delhi",                       optional
+#    "budget": 1500000,                       optional
+#    "rates":  {"cement": 400}}               optional overrides
+@app.route("/estimate/detailed", methods=["POST"])
+def estimate_detailed_route():
+
+    data = request.get_json(silent=True)
+    if data is None:
+        return jsonify({"error": "Request body must be valid JSON."}), 400
+
+    voxels = data.get("voxels")
+    rooms  = data.get("rooms") or []
+    state  = data.get("state")
+    budget = data.get("budget")
+    rates  = data.get("rates")
+
+    error = validate_detailed_request(voxels, rates)
+    if error:
+        return jsonify({"error": error}), 400
+
+    if not isinstance(rooms, list) or not all(isinstance(r, str) for r in rooms):
+        return jsonify({"error": "'rooms' must be a list of room names."}), 400
+
+    if state is not None and not isinstance(state, str):
+        return jsonify({"error": "State must be a text string like 'Maharashtra'."}), 400
+
+    if budget is not None and (
+        isinstance(budget, bool) or not isinstance(budget, (int, float)) or budget <= 0
+    ):
+        return jsonify({"error": "Budget must be a positive number in INR."}), 400
+
+    try:
+        result = estimate_detailed(voxels, rooms=rooms, state=state or None, rates=rates, budget=budget)
+        if "error" in result:
+            return jsonify(result), 400
+        return jsonify(result), 200
+    except Exception as e:
+        return jsonify({"error": "Estimate failed.", "detail": str(e)}), 500
+
+
+# ============================================================
 # START THE SERVER
 # ============================================================
 
@@ -303,5 +459,8 @@ if __name__ == "__main__":
     # "app.run()" starts the Flask web server.
     # "debug=True" means: if code changes, restart automatically.
     #              Also shows detailed errors in the browser.
-    # "port=5000" means the server runs at http://localhost:5000
-    app.run(debug=True, port=5000)
+    # The server runs at http://localhost:5000 by default.
+    # On macOS, port 5000 is often taken by AirPlay Receiver —
+    # run "PORT=5050 python app.py" to use another port.
+    import os
+    app.run(debug=True, port=int(os.environ.get("PORT", 5000)))

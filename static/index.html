@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ArchiTech Planner</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23c8572c'/%3E%3Cpath d='M16 0v16H0z' fill='%23e08a5f'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/style.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true"></span>
+      <span>ArchiTech</span>
+    </div>
+    <input id="projectName" class="project-name" value="My House" aria-label="Project name">
+    <div class="top-actions">
+      <button id="undoBtn" class="btn ghost" title="Undo (Ctrl/Cmd+Z)">Undo</button>
+      <button id="openBtn" class="btn ghost" title="Open a saved project file">Open</button>
+      <button id="saveBtn" class="btn ghost" title="Save the project as a file">Save</button>
+      <input id="openFile" type="file" accept=".json,application/json" hidden>
+      <button id="exportPlanBtn" class="btn">Export 2D plan PDF</button>
+      <button id="exportBoqBtn" class="btn primary">Export BoQ PDF</button>
+    </div>
+  </header>
+
+  <div class="notice" id="notice" hidden>
+    <span>ArchiTech gives <b>indicative</b> plans and cost estimates for early planning. It is not a structural design or an approved building plan — have a registered architect and structural engineer review before you build.
+      <a href="/static/legal.html" target="_blank" rel="noopener">Read the disclaimer</a></span>
+    <button id="noticeOk" class="btn small">I understand</button>
+  </div>
+
+  <div class="layout">
+    <!-- ── LEFT: structure + tools ───────────────────────── -->
+    <aside class="panel left">
+      <section>
+        <h2>Structure</h2>
+        <div class="dims">
+          <label>Length (m)<input id="dimL" type="number" min="1.2" max="18" step="0.3" value="9"></label>
+          <label>Width (m)<input id="dimW" type="number" min="1.2" max="18" step="0.3" value="7.5"></label>
+          <label>Height (m)<input id="dimH" type="number" min="0.9" max="6" step="0.3" value="3"></label>
+        </div>
+        <button id="generateBtn" class="btn primary block">Generate model</button>
+        <p class="note" id="gridNote"></p>
+      </section>
+
+      <section data-view="3d">
+        <h2>3D tools</h2>
+        <div class="seg" id="tool3d">
+          <button data-tool="add" class="active">Add</button>
+          <button data-tool="remove">Remove</button>
+          <button data-tool="paint">Paint</button>
+        </div>
+        <div class="swatches" id="typePicker"></div>
+        <label class="check"><input type="checkbox" id="showRoof" checked> Show roof</label>
+        <label class="range">Cut-away above level <span id="cutVal"></span>
+          <input type="range" id="cutLevel" min="0" max="11" value="11">
+        </label>
+        <p class="note">Click to apply. Drag to orbit, right-drag to pan, scroll to zoom. Shift+click removes. Keys 1–5 pick a type.</p>
+      </section>
+
+      <section data-view="2d" hidden>
+        <h2>Plan tools</h2>
+        <div class="seg wrap" id="tool2d">
+          <button data-tool="room" class="active">Room</button>
+          <button data-tool="wall">Wall</button>
+          <button data-tool="door">Door</button>
+          <button data-tool="window">Window</button>
+          <button data-tool="erase">Erase</button>
+        </div>
+        <p class="note" id="tool2dHint"></p>
+      </section>
+
+      <section data-view="2d" hidden>
+        <h2>Rooms <span class="muted" id="roomTotal"></span></h2>
+        <ul id="roomList" class="rooms"></ul>
+        <p class="note" id="roomEmpty">Drag on the plan with the Room tool to mark a room.</p>
+        <p class="note">Name rooms <i>Kitchen</i> and <i>Bathroom</i> so their fittings are priced.</p>
+        <datalist id="roomNames">
+          <option>Living Room</option><option>Bedroom</option><option>Master Bedroom</option>
+          <option>Kitchen</option><option>Dining</option><option>Bathroom</option>
+          <option>Toilet</option><option>Pooja Room</option><option>Study</option>
+          <option>Store Room</option><option>Balcony</option><option>Verandah</option>
+          <option>Staircase</option><option>Parking</option>
+        </datalist>
+      </section>
+
+      <section data-view="2d" hidden>
+        <h2>Door &amp; window schedule</h2>
+        <table class="bill" id="scheduleTable"></table>
+      </section>
+    </aside>
+
+    <!-- ── CENTER: viewport ──────────────────────────────── -->
+    <main class="stage">
+      <div class="tabs" role="tablist">
+        <button role="tab" data-view="3d" class="active">3D model</button>
+        <button role="tab" data-view="2d">2D floor plan</button>
+        <button id="fitBtn" class="btn ghost small">Reset view</button>
+      </div>
+      <div class="viewport" id="viewport">
+        <div id="view3d" class="view"></div>
+        <div id="view2d" class="view" hidden><canvas id="planCanvas"></canvas></div>
+        <div class="hud" id="hud"></div>
+      </div>
+      <footer class="stage-foot">
+        Indicative estimate · not a structural design ·
+        <a href="/static/legal.html" target="_blank" rel="noopener">Disclaimer &amp; notices</a>
+      </footer>
+    </main>
+
+    <!-- ── RIGHT: estimate ───────────────────────────────── -->
+    <aside class="panel right">
+      <section>
+        <h2>Pricing</h2>
+        <label class="field">State
+          <select id="stateSelect"><option value="">Base price (no region)</option></select>
+        </label>
+        <label class="field">Budget (₹)
+          <input id="budget" type="number" min="0" step="10000" placeholder="e.g. 250000">
+        </label>
+      </section>
+
+      <section>
+        <div class="total">
+          <span class="muted">Estimated total</span>
+          <strong id="grandTotal">—</strong>
+          <span class="muted small" id="totalNote"></span>
+        </div>
+        <div id="benchmark" class="benchmark"></div>
+        <div id="optimizer"></div>
+        <p class="error" id="estimateError" hidden></p>
+      </section>
+
+      <section>
+        <h2>Cost breakdown</h2>
+        <table class="bill"><tbody id="sectionBody"></tbody></table>
+      </section>
+
+      <section>
+        <h2>Materials to buy</h2>
+        <div class="table-wrap">
+          <table class="bill">
+            <thead><tr><th>Material</th><th class="num">Qty</th><th class="num">Cost</th></tr></thead>
+            <tbody id="billBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section>
+        <details id="ratesBox">
+          <summary>Edit rates <span class="muted small" id="ratesChanged"></span></summary>
+          <p class="note">National base rates in ₹ (incl. GST). The state multiplier is applied on top. Change any rate to match your local quotes.</p>
+          <div id="ratesForm" class="rates"></div>
+          <button id="ratesReset" class="btn small">Reset to defaults</button>
+        </details>
+      </section>
+
+      <section>
+        <details>
+          <summary>Assumptions</summary>
+          <ul id="assumptions" class="assumptions"></ul>
+        </details>
+      </section>
+
+      <section>
+        <h2>Blocks</h2>
+        <div class="counts" id="counts"></div>
+      </section>
+    </aside>
+  </div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
