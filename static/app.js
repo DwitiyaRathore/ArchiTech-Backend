@@ -9,10 +9,11 @@
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { initHub } from './hub.js';
 
 const VOXEL_M = 0.3;
 const CELL_AREA = VOXEL_M * VOXEL_M;
-const MAX_XZ = 60;           // 18 m
+const MAX_XZ = 100;          // 30 m
 const MAX_Y = 20;            // 6 m of wall
 
 const TYPES = ['wall', 'floor', 'roof', 'window', 'door'];
@@ -192,6 +193,7 @@ function pushHistory() {
   $('undoBtn').disabled = false;
 }
 function undo() {
+  if (!editable()) return;
   const snap = S.history.pop();
   if (!snap) return;
   const d = JSON.parse(snap);
@@ -201,8 +203,25 @@ function undo() {
   onModelChanged();
 }
 
+// ── Team lock: approved revisions cannot be edited ─────────
+let hub = null;                      // team workspace (hub.js), set at boot
+function setLocked(locked, msg) {
+  S.locked = locked; S.lockMsg = msg;
+  $('lockBanner').hidden = !locked;
+  $('lockBanner').textContent = msg;
+  document.body.classList.toggle('locked', locked);
+  renderRates(); renderRooms(); renderOpeningPanel();
+}
+function editable() {
+  if (!S.locked) return true;
+  setHud(S.lockMsg);
+  $('lockBanner').animate([{ background: '#c8f0d4' }, { background: '#e8f4ec' }], 600);
+  return false;
+}
+
 // ── Persistence (per-browser convenience only) ──────────────
 function save() {
+  hub?.markDirty();
   try {
     localStorage.setItem(STORE_KEY, JSON.stringify({
       ...projectData(),
@@ -395,7 +414,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   if (moved > 5) return;
   const mode = e.shiftKey ? 'remove' : S.tool3d;
   const t = targetFor(pick(e), mode);
-  if (!t) return;
+  if (!t || !editable()) return;
   const k = key(...t.model);
   if (mode === 'paint' && S.voxels.get(k) === S.paintType) return;
   pushHistory();
@@ -559,6 +578,13 @@ function drawPlan(ctx, w, h, opts = {}) {
     ctx.strokeRect(X(x0) - 2, Y(z0) - 2, X(x1 + 1) - X(x0) + 4, Y(z1 + 1) - Y(z0) + 4);
   }
 
+  // review comment pins (never printed on issued drawings)
+  if (!opts.print && hub) {
+    for (const p of hub.pins()) drawPin(ctx, X(p.x) + s / 2, Y(p.z) + s / 2, p.n, p.status === 'Open', p.selected);
+    const pp = hub.pendingPin();
+    if (pp) drawPin(ctx, X(pp[0]) + s / 2, Y(pp[1]) + s / 2, '+', true, true);
+  }
+
   if (!opts.print && S.storeys > 1) {
     ctx.font = '600 12px Inter, sans-serif';
     ctx.fillStyle = '#6b6f76';
@@ -719,6 +745,8 @@ let paintedThisStroke = null;
 planCanvas.addEventListener('pointerdown', (e) => {
   const c = planCellAt(e);
   if (!c) { S.selectedRoom = null; renderRooms(); renderPlan(); return; }
+  if (S.tool2d === 'comment') { hub?.planClick(...c); return; }
+  if (!editable()) return;
   if (S.tool2d === 'door' || S.tool2d === 'window') { openingClick(c); return; }
   planCanvas.setPointerCapture(e.pointerId);
   if (S.tool2d === 'room') {
@@ -787,8 +815,9 @@ planCanvas.addEventListener('pointerleave', () => { planHover = null; if (!planD
 // Every door/window in the typical floor, found from the wall columns.
 function listOpenings() {
   const seen = new Set(), out = [];
-  for (let x = 0; x < S.nx; x++) for (let z = 0; z < S.nz; z++) {
-    if (seen.has(x + ',' + z)) continue;
+  for (const [ck, t] of planCells()) {
+    if ((t !== 'door' && t !== 'window') || seen.has(ck)) continue;
+    const [x, z] = ck.split(',').map(Number);
     const op = findOpening(x, z);
     if (!op) continue;
     op.cells.forEach(([a, b]) => seen.add(a + ',' + b));
@@ -869,9 +898,11 @@ function renderRooms() {
       <button class="del" title="Delete room" aria-label="Delete room">×</button>`;
     const input = li.querySelector('input');
     input.value = r.name;
+    input.disabled = !!S.locked;
     input.addEventListener('focus', () => { S.selectedRoom = r.id; markSelected(); renderPlan(); });
     input.addEventListener('input', () => { r.name = input.value || 'Room'; renderPlan(); save(); });
     li.querySelector('.del').addEventListener('click', () => {
+      if (!editable()) return;
       pushHistory();
       S.rooms = S.rooms.filter((x) => x.id !== r.id);
       if (S.selectedRoom === r.id) S.selectedRoom = null;
@@ -928,6 +959,7 @@ async function refreshEstimate() {
     $('estimateError').textContent = `Could not reach the estimator: ${err.message}. Is "python app.py" running?`;
   }
   renderEstimate();
+  if (S.view === 'hub') hub?.render();
   return S.estimate;
 }
 
@@ -1076,6 +1108,7 @@ function renderRates() {
     }
   }
   ratesChangedNote(); markPreset();
+  form.querySelectorAll('input, select').forEach((x) => { x.disabled = !!S.locked; });
 }
 function ratesChangedNote() {
   const n = Object.keys(S.rates).length;
@@ -1138,6 +1171,7 @@ function renderOpeningPanel() {
   $('opRemove').hidden = !sel;
 }
 function onOpeningSizeChange() {
+  if (!editable()) { renderOpeningPanel(); return; }
   const type = S.tool2d;
   const size = { w: +$('opW').value, h: +$('opH').value, sill: type === 'door' ? 0 : +$('opSill').value };
   S.openingSize[type] = fitSize(type, size);
@@ -1156,6 +1190,7 @@ function setTool2d(t) {
   $('tool2dHint').textContent = TOOL2D_HINTS[t];
   if (S.selectedOpening && S.selectedOpening.type !== t) S.selectedOpening = null;
   renderOpeningPanel();
+  updateToolSections();
   renderPlan();
 }
 
@@ -1185,7 +1220,10 @@ function pdfHeader(doc, title) {
   doc.setFont('helvetica', 'bold'); doc.setFontSize(16); doc.setTextColor(31, 35, 40);
   doc.text(title, 14, 16);
   doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(107, 111, 118);
-  doc.text(t(`ArchiTech  ·  ${projectName()}  ·  ${new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}`), 14, 22);
+  const info = hub?.info();
+  const tag = info ? `${info.name}${info.project_code ? ' (' + info.project_code + ')' : ''}  ·  Rev ${info.rev}${info.dirty ? '*' : ''}  ·  ${info.status}`
+    : `${projectName()}  ·  local draft`;
+  doc.text(t(`ArchiTech  ·  ${tag}  ·  ${new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}`), 14, 22);
   doc.setDrawColor(227, 224, 218);
   doc.line(14, 25, W - 14, 25);
   doc.setTextColor(31, 35, 40);
@@ -1210,12 +1248,38 @@ function sectionTitle(doc, text, y) {
   return y + 3;
 }
 
+// Drawing-sheet title block: who, what, which revision, who signs.
+function titleBlock(doc, x, y, w, h) {
+  const info = hub?.info() || {};
+  const dash = (v) => (v ? t(v) : '-');
+  const cells = [
+    ['Project', info.name || projectName()], ['Client', info.client], ['Site', [info.site_address, info.plot_no].filter(Boolean).join(', ')],
+    ['Drawing', S.storeys > 1 ? 'Typical floor plan' : 'Floor plan'], ['Drawing no.', info.drawing_no || info.project_code],
+    ['Rev / status', info.rev ? `Rev ${info.rev}${info.dirty ? ' (unsaved)' : ''} - ${info.status}` : 'Local draft'],
+    ['Architect', info.architect], ['Structural engineer', info.engineer], ['Prepared by', info.prepared_by],
+    ['Checked by', info.checked_by], ['Approved by', info.approved_by],
+    ['Scale / date', `NTS  ·  ${new Date().toLocaleDateString('en-IN')}`],
+  ];
+  const cols = 6, cw = w / cols, ch = h / 2;
+  doc.setDrawColor(120); doc.setLineWidth(0.3);
+  cells.forEach(([label, value], i) => {
+    const cx = x + (i % cols) * cw, cy = y + Math.floor(i / cols) * ch;
+    doc.rect(cx, cy, cw, ch);
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(6.5); doc.setTextColor(120);
+    doc.text(label.toUpperCase(), cx + 1.8, cy + 3.2);
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(8.5); doc.setTextColor(31, 35, 40);
+    doc.text(doc.splitTextToSize(dash(value), cw - 3.6)[0] || '-', cx + 1.8, cy + 7.6);
+  });
+}
+
 function addPlanPage(doc, { first = false } = {}) {
   if (!first) doc.addPage('a4', 'landscape');
   const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight();
   const top = pdfHeader(doc, S.storeys > 1 ? `Typical Floor Plan (${storeyName(S.storeys)}, all floors alike)` : '2D Floor Plan');
 
-  const imgWmm = W * 0.64, imgHmm = H - top - 16;
+  const strip = 20;                                    // title block height (mm)
+  const imgWmm = W * 0.64, imgHmm = H - top - 16 - strip - 3;
+  titleBlock(doc, 14, H - 12 - strip, W - 28, strip);
   const pxPerMm = 8;
   const c = document.createElement('canvas');
   c.width = Math.round(imgWmm * pxPerMm); c.height = Math.round(imgHmm * pxPerMm);
@@ -1309,7 +1373,12 @@ async function exportBoqPdf() {
     startY: y, theme: 'plain', styles: { fontSize: 9, cellPadding: 1.2 },
     columnStyles: { 0: { textColor: 110, cellWidth: 34 }, 2: { textColor: 110, cellWidth: 34 } },
     body: [
-      ['Project', t(projectName()), 'Pricing region', s.state ? t(`${s.state} (x${s.regional_multiplier})`) : 'Base (national)'],
+      ['Project', t(hub?.info()?.name || projectName()), 'Pricing region', s.state ? t(`${s.state} (x${s.regional_multiplier})`) : 'Base (national)'],
+      ...(hub?.info() ? [
+        ['Client', t(hub.info().client || '-'), 'Project code', t(hub.info().project_code || '-')],
+        ['Site', t([hub.info().site_address, hub.info().plot_no].filter(Boolean).join(', ') || '-'),
+          'Revision', t(`Rev ${hub.info().rev}${hub.info().dirty ? ' + unsaved changes' : ''} - ${hub.info().status}`)],
+      ] : [['Status', 'Local draft (not shared with a team)', '', '']]),
       ['Footprint', `${m(S.nx)} x ${m(S.nz)} m`, 'Floors', `${storeyName(s.storeys)}, ${m(S.ny)} m walls`],
       ['Built-up area', `${s.built_up_m2} m2 (${inr0.format(s.built_up_sqft)} sq ft)`, 'Rooms per floor', String(S.rooms.length)],
       ['Structure', `RCC frame, ${e.geometry.columns} columns`, 'Inner walls', `${Math.round(S.internalWall * 1000)} mm`],
@@ -1391,6 +1460,24 @@ async function exportBoqPdf() {
     }
   }
 
+  const sc = hub?.schedule(e);
+  if (sc) {
+    y = sectionTitle(doc, `Construction schedule (${sc.totalDays} days, ${t(sc.pace)} pace)`, doc.lastAutoTable.finalY + 8);
+    doc.autoTable({
+      ...tbl, startY: y + 2,
+      head: [['Stage', 'Start', 'Finish', 'Days', 'Amount (Rs.)']],
+      body: sc.stages.map((x) => [t(x.stage), x.from.toLocaleDateString('en-IN'), x.to.toLocaleDateString('en-IN'), x.days, inr.format(x.amount)]),
+      columnStyles: { 3: { halign: 'right' }, 4: { halign: 'right' } },
+    });
+    y = sectionTitle(doc, 'Monthly cash flow', doc.lastAutoTable.finalY + 8);
+    doc.autoTable({
+      ...tbl, startY: y + 2, tableWidth: 120,
+      head: [['Month', 'Cash needed (Rs.)', 'Cumulative (Rs.)']],
+      body: sc.cash.map((c) => [c.month, inr.format(c.amount), inr.format(c.cumulative)]),
+      columnStyles: { 1: { halign: 'right' }, 2: { halign: 'right' } },
+    });
+  }
+
   y = sectionTitle(doc, 'Assumptions', doc.lastAutoTable.finalY + 8);
   doc.autoTable({
     startY: y + 1, theme: 'plain', styles: { fontSize: 8.5, cellPadding: 1 },
@@ -1400,6 +1487,16 @@ async function exportBoqPdf() {
   y = sectionTitle(doc, 'Disclaimer', doc.lastAutoTable.finalY + 6);
   doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(80);
   doc.text(doc.splitTextToSize(DISCLAIMER, doc.internal.pageSize.getWidth() - 28), 14, y + 3);
+
+  const inf = hub?.info() || {};
+  y = sectionTitle(doc, 'Sign-off', y + 26);
+  doc.autoTable({
+    ...tbl, startY: y + 2,
+    head: [['', 'Name', 'Signature', 'Date']],
+    body: [['Prepared by', t(inf.prepared_by || ''), '', ''], ['Checked by', t(inf.checked_by || ''), '', ''],
+      ['Approved by', t(inf.approved_by || ''), '', '']],
+    styles: { fontSize: 9, cellPadding: 4 }, columnStyles: { 0: { cellWidth: 32, textColor: 110 } },
+  });
 
   addPlanPage(doc);
   pdfFooters(doc);
@@ -1537,12 +1634,39 @@ function syncControls() {
 function setView(v) {
   S.view = v;
   document.querySelectorAll('.tabs [role=tab]').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
-  document.querySelectorAll('.panel.left section[data-view]').forEach((s) => { s.hidden = s.dataset.view !== v; });
+  updateToolSections();
   $('view3d').hidden = v !== '3d';
   $('view2d').hidden = v !== '2d';
+  $('viewHub').hidden = v !== 'hub';
+  $('fitBtn').hidden = v === 'hub';
   ghost.visible = false;
   setHud('');
-  if (v === '3d') resize3d(); else renderPlan();
+  if (v === '3d') resize3d();
+  else if (v === '2d') renderPlan();
+  else hub?.render();
+}
+// Left-panel sections follow the view, and some only show for one plan tool.
+function updateToolSections() {
+  document.querySelectorAll('.panel.left section[data-view]').forEach((sec) => {
+    sec.hidden = sec.dataset.view !== S.view || (sec.dataset.toolOnly && sec.dataset.toolOnly !== S.tool2d);
+  });
+  if (S.view === '2d' && S.tool2d === 'comment') hub?.renderCommentPanel();
+}
+
+function drawPin(ctx, x, y, label, open, selected) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(x, y, 10, 0, Math.PI * 2);
+  ctx.fillStyle = open ? '#c8572c' : '#9aa0a6';
+  ctx.fill();
+  ctx.lineWidth = selected ? 3 : 1.5;
+  ctx.strokeStyle = selected ? '#1f2328' : '#ffffff';
+  ctx.stroke();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '700 11px Inter, sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(String(label), x, y + 0.5);
+  ctx.restore();
 }
 
 const TOOL2D_HINTS = {
@@ -1551,6 +1675,7 @@ const TOOL2D_HINTS = {
   door: 'Click a wall to add a door, or click a door to change its size.',
   window: 'Click a wall to add a window, or click a window to change its size.',
   erase: 'Click or drag to remove walls, doors and windows.',
+  comment: 'Click the plan to pin a review comment for your team.',
 };
 
 function setHud(text) { $('hud').textContent = text; }
@@ -1587,21 +1712,25 @@ function initUI() {
   $('tool2dHint').textContent = TOOL2D_HINTS[S.tool2d];
   for (const id of ['opW', 'opH', 'opSill']) $(id).addEventListener('change', onOpeningSizeChange);
   $('opRemove').addEventListener('click', () => {
-    if (!S.selectedOpening) return;
+    if (!S.selectedOpening || !editable()) return;
     pushHistory();
     removeOpening(S.selectedOpening);
     S.selectedOpening = null;
     renderOpeningPanel();
     onModelChanged();
   });
-  $('presets').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) applyPreset(b.dataset.preset); });
+  $('presets').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b && editable()) applyPreset(b.dataset.preset); });
+  $('saveRevBtn').addEventListener('click', () => hub?.saveRevision());
+  $('projectChip').addEventListener('click', () => setView('hub'));
   $('storeys').addEventListener('change', (e) => {
+    if (!editable()) { syncControls(); return; }
     S.storeys = clamp(parseInt(e.target.value, 10) || 1, 1, 4);
     S.cutLevel = totalLevels();
     syncControls();
     onModelChanged({ refit: true });
   });
-  $('internalWall').addEventListener('change', (e) => { S.internalWall = +e.target.value; scheduleEstimate(); save(); });
+  $('internalWall').addEventListener('change', (e) => {
+    if (!editable()) { syncControls(); return; } S.internalWall = +e.target.value; scheduleEstimate(); save(); });
   $('csvBtn').addEventListener('click', exportCsv);
 
   document.querySelectorAll('.tabs [role=tab]').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
@@ -1611,6 +1740,7 @@ function initUI() {
   $('cutLevel').addEventListener('input', (e) => { S.cutLevel = +e.target.value; syncControls(); rebuild3d(); });
 
   $('generateBtn').addEventListener('click', () => {
+    if (!editable()) return;
     const L = parseFloat($('dimL').value), W = parseFloat($('dimW').value), H = parseFloat($('dimH').value);
     if (!(L > 0 && W > 0 && H > 0)) { alert('Enter a length, width and height in metres.'); return; }
     if (S.voxels.size && !confirm('Replace the current model and rooms with a new one?')) return;
@@ -1626,10 +1756,12 @@ function initUI() {
     const file = e.target.files[0];
     e.target.value = '';
     if (!file) return;
+    if (!editable()) return;
     try { applyProject(JSON.parse(await file.text())); }
     catch (err) { alert(`Could not open this file: ${err.message}`); }
   });
-  $('ratesReset').addEventListener('click', () => { S.rates = {}; renderRates(); scheduleEstimate(); save(); });
+  $('ratesReset').addEventListener('click', () => {
+    if (!editable()) return; S.rates = {}; renderRates(); scheduleEstimate(); save(); });
   try { $('notice').hidden = localStorage.getItem('architech.notice') === 'ok'; } catch { $('notice').hidden = false; }
   $('noticeOk').addEventListener('click', () => {
     $('notice').hidden = true;
@@ -1686,6 +1818,16 @@ async function loadRates() {
 
 // ── Boot ────────────────────────────────────────────────────
 initUI();
+hub = initHub({
+  getData: projectData,
+  apply: (d) => applyProject(d),
+  getEstimate: () => S.estimate,
+  refreshEstimate: () => { clearTimeout(estimateTimer); return refreshEstimate(); },
+  setLocked,
+  redrawPlan: () => renderPlan(),
+  showHub: () => setView('hub'),
+  showPlan: () => { setView('2d'); },
+});
 const saved = load();
 await Promise.all([loadStates(saved?.state), loadRates()]);
 renderRates();
@@ -1698,3 +1840,5 @@ if (!restored) {
   resize3d();
   generate(9, 7.5, 3);
 }
+await hub.boot();
+

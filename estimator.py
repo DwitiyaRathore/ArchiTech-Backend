@@ -167,7 +167,7 @@ STAGES = [
 LABOUR_SHARE = [0.15, 0.30, 0.15, 0.20, 0.08, 0.12]
 
 VALID_TYPES = {"wall", "floor", "roof", "window", "door"}
-MAX_VOXELS = 60000
+MAX_VOXELS = 250000
 
 
 def unit_factor(key, unit):

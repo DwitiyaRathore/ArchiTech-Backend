@@ -18,6 +18,23 @@ Web-based 3D construction planning and material cost estimation.
    schedule, budget review, assumptions, disclaimer, floor plan), the **2D plan PDF**, or a **CSV for Excel**.
 9. **Save / Open** the project as a file to share it with a contractor or keep a backup.
 
+### For teams
+
+- **Shared projects** — "Share with team" stores the design on the server. Everyone sees the project list.
+- **Revisions** — "Save revision" records who changed what and why. If a colleague saved first you are told,
+  instead of silently overwriting their work. Load any old revision, or **compare** two (cost by head,
+  materials, rooms and settings that changed).
+- **Approval workflow** — Draft → In review → Approved → Issued for construction. Approved revisions are locked.
+- **Team & comments** — add people with roles, pin review comments on the plan, assign and resolve them;
+  an activity log shows every action.
+- **Title block** — client, site, project code, drawing number, revision and prepared/checked/approved by appear
+  on the drawing PDF and the BoQ, which ends with a sign-off table.
+- **Construction schedule** — stage-wise Gantt from a start date and pace, with month-by-month cash flow.
+
+> ⚠️ There is **no login yet**: people choose their name, and anyone who can reach the server can open and change
+> team projects. Run it on your office network only until authentication is added. Data is kept in `architech.db`
+> (SQLite) next to `app.py`; set `ARCHITECH_DB` to put it elsewhere, and back that file up.
+
 > Estimates are indicative. ArchiTech is not a structural design or a sanctioned plan — see `static/legal.html`.
 
 ## Run
@@ -35,24 +52,41 @@ PORT=5050 python app.py
 
 The project autosaves in your browser.
 
+## Tests
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+GitHub Actions runs the same tests on every push and pull request (`.github/workflows/tests.yml`).
+
 ## Structure
 
 | File | What it does |
 | --- | --- |
 | `app.py` | Flask server: serves the frontend and the JSON API |
+| `projects_store.py` | Team workspace: projects, revisions, team, comments, workflow, activity (SQLite) |
 | `estimator.py` | Detailed geometry-based quantities, rates, cost and budget suggestions (used by the editor) |
 | `calculator.py` | Original per-block recipes (kept for the older endpoints) |
 | `bill_generator.py` | Adds 10% wastage and builds the bill |
 | `regional_prices.py` | State price multipliers |
 | `budget_optimizer.py` | Cheaper material substitutions |
 | `materials_db.py` | Material price list |
-| `static/` | Frontend: `index.html`, `app.js` (Three.js editor, 2D plan, PDF export), `style.css`, `legal.html` |
+| `static/` | Frontend: `index.html`, `app.js` (Three.js editor, 2D plan, PDF export), `hub.js` (team workspace), `style.css`, `legal.html` |
 
 ## API
 
 | Method | Path | Body | Returns |
 | --- | --- | --- | --- |
 | POST | `/estimate/detailed` | `{voxels: [[x,y,z,type]...], rooms?, state?, budget?, rates?, options?}` | sections, materials, schedule, stages, summary, assumptions, optimization — **used by the editor** |
+| GET/POST | `/api/projects` | — / `{name, author, data, info?, members?}` | list / create team project |
+| GET/PATCH/DELETE | `/api/projects/<id>` | `?rev=` / `{author, name?, info?}` | project + revision / update details / delete |
+| GET/POST | `/api/projects/<id>/revisions` | `{author, note, base_rev, data}` | history / save (409 if someone saved first, 423 if locked) |
+| GET | `/api/projects/<id>/compare?a=1&b=2` | — | cost, material and design differences |
+| POST | `/api/projects/<id>/status` | `{author, status}` | approval workflow |
+| POST/DELETE | `/api/projects/<id>/members[/<mid>]` | `{author, name, role}` | team |
+| GET/POST/PATCH | `/api/projects/<id>/comments[/<cid>]` | `{author, text, x?, z?, assignee?}` / `{author, status}` | review comments |
+| GET | `/api/projects/<id>/activity` | — | activity log |
 | GET | `/rates` | — | default rates, allowed units per rate, finish presets |
 | GET | `/states` | — | states and their multipliers |
 | GET | `/materials` | — | material price list |

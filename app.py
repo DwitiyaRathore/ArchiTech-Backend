@@ -42,6 +42,9 @@ app = Flask(__name__, static_folder="static", static_url_path="/static")
 # Keep dictionaries in the order we wrote them (e.g. rates grouped by type).
 app.json.sort_keys = False
 
+# Reject request bodies over 8 MB (a large project model is ~1–2 MB).
+app.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024
+
 
 # ============================================================
 # ROUTE 0 — GET /   (the frontend)
@@ -456,6 +459,211 @@ def estimate_detailed_route():
         return jsonify(result), 200
     except Exception as e:
         return jsonify({"error": "Estimate failed.", "detail": str(e)}), 500
+
+
+# ============================================================
+# TEAM WORKSPACE API  (/api/projects/...)
+# Shared projects with revisions, team, comments and approval.
+# No login yet: "author" is the name the person picked. Do not
+# expose this server publicly until authentication is added.
+# ============================================================
+
+import projects_store as store
+from estimator import MAX_VOXELS
+
+store.init_db()
+
+
+def project_estimate(data):
+    """Runs the detailed estimate for a saved project model."""
+    v = data.get("v")
+    if not isinstance(v, list):
+        raise store.StoreError("Project data has no blocks ('v').")
+    if len(v) > MAX_VOXELS:
+        raise store.StoreError(f"Too many blocks (max {MAX_VOXELS}).")
+    voxels = []
+    for entry in v:
+        if not (isinstance(entry, list) and len(entry) == 2 and isinstance(entry[0], str)):
+            raise store.StoreError("Project blocks must be [\"x,y,z\", type] pairs.")
+        try:
+            x, y, z = (int(n) for n in entry[0].split(","))
+        except ValueError:
+            raise store.StoreError("Project blocks must be [\"x,y,z\", type] pairs.")
+        voxels.append([x, y, z, entry[1]])
+    rooms = [r.get("name", "") for r in data.get("rooms", []) if isinstance(r, dict)]
+    options = {"storeys": data.get("storeys", 1), "internal_wall": data.get("internalWall", 0.115)}
+    rates = data.get("rates") or None
+    error = validate_detailed_request(voxels, rates, options) if voxels else "The model is empty."
+    if error:
+        raise store.StoreError(error)
+    result = estimate_detailed(voxels, rooms=rooms, state=data.get("state") or None, rates=rates, options=options)
+    if "error" in result:
+        raise store.StoreError(result["error"])
+    return result
+
+
+def summary_of(data):
+    try:
+        s = project_estimate(data)["summary"]
+        return {k: s[k] for k in ("total", "built_up_sqft", "cost_per_sqft", "storeys")}
+    except store.StoreError:
+        return {}
+
+
+@app.errorhandler(store.StoreError)
+def store_error(e):
+    return jsonify({"error": str(e), **e.extra}), e.status
+
+
+def body():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise store.StoreError("Request body must be a JSON object.")
+    return data
+
+
+@app.route("/api/meta", methods=["GET"])
+def api_meta():
+    return jsonify({"statuses": store.STATUSES, "locked_statuses": sorted(store.LOCKED_STATUSES),
+                    "moves": {k: sorted(v) for k, v in store.ALLOWED_MOVES.items()},
+                    "roles": store.ROLES, "info_fields": store.INFO_FIELDS})
+
+
+@app.route("/api/projects", methods=["GET"])
+def api_list_projects():
+    return jsonify({"projects": store.list_projects()})
+
+
+@app.route("/api/projects", methods=["POST"])
+def api_create_project():
+    d = body()
+    data = d.get("data")
+    if not isinstance(data, dict):
+        raise store.StoreError("'data' must be the project model.")
+    project_estimate(data)          # refuse models the estimator cannot read
+    p = store.create_project(d.get("name"), d.get("author"), data, summary_of(data),
+                             d.get("info"), d.get("members"))
+    return jsonify(p), 201
+
+
+@app.route("/api/projects/<pid>", methods=["GET"])
+def api_get_project(pid):
+    rev = request.args.get("rev", type=int)
+    return jsonify(store.get_project(pid, rev))
+
+
+@app.route("/api/projects/<pid>", methods=["PATCH"])
+def api_update_project(pid):
+    d = body()
+    return jsonify(store.update_project(pid, d.get("author"), d.get("name"), d.get("info")))
+
+
+@app.route("/api/projects/<pid>", methods=["DELETE"])
+def api_delete_project(pid):
+    store.delete_project(pid, request.args.get("author"))
+    return jsonify({"deleted": pid})
+
+
+@app.route("/api/projects/<pid>/revisions", methods=["GET"])
+def api_list_revisions(pid):
+    return jsonify({"revisions": store.list_revisions(pid)})
+
+
+@app.route("/api/projects/<pid>/revisions", methods=["POST"])
+def api_save_revision(pid):
+    d = body()
+    data = d.get("data")
+    if not isinstance(data, dict):
+        raise store.StoreError("'data' must be the project model.")
+    project_estimate(data)
+    return jsonify(store.save_revision(pid, d.get("author"), d.get("note"), data, d.get("base_rev"),
+                                       summary_of(data))), 201
+
+
+@app.route("/api/projects/<pid>/compare", methods=["GET"])
+def api_compare(pid):
+    a, b = request.args.get("a", type=int), request.args.get("b", type=int)
+    if not a or not b:
+        raise store.StoreError("Give two revision numbers, e.g. ?a=1&b=3.")
+    da, db = store.get_revision_data(pid, a), store.get_revision_data(pid, b)
+    ea, eb = project_estimate(da), project_estimate(db)
+
+    def by_name(rows, key, val):
+        return {r[key]: r[val] for r in rows}
+
+    sa, sb = by_name(ea["sections"], "name", "amount"), by_name(eb["sections"], "name", "amount")
+    sections = [{"name": n, "a": sa.get(n, 0), "b": sb.get(n, 0), "diff": round(sb.get(n, 0) - sa.get(n, 0), 2)}
+                for n in list(dict.fromkeys([*sa, *sb]))]
+    ma = {m["key"]: m for m in ea["materials"]}
+    mb = {m["key"]: m for m in eb["materials"]}
+    materials = []
+    for k in dict.fromkeys([*ma, *mb]):
+        x, y = ma.get(k), mb.get(k)
+        ref = y or x
+        materials.append({"name": ref["name"], "unit": ref["unit"],
+                          "a": x["quantity"] if x else 0, "b": y["quantity"] if y else 0,
+                          "diff": round((y["quantity"] if y else 0) - (x["quantity"] if x else 0), 2)})
+
+    va, vb = dict(map(tuple, da.get("v", []))), dict(map(tuple, db.get("v", [])))
+    blocks = {"added": sum(1 for k in vb if k not in va), "removed": sum(1 for k in va if k not in vb),
+              "changed": sum(1 for k in vb if k in va and va[k] != vb[k])}
+    ra = {r.get("id"): r.get("name") for r in da.get("rooms", [])}
+    rb = {r.get("id"): r.get("name") for r in db.get("rooms", [])}
+    rooms = {"added": [rb[i] for i in rb if i not in ra], "removed": [ra[i] for i in ra if i not in rb],
+             "renamed": [f"{ra[i]} → {rb[i]}" for i in rb if i in ra and ra[i] != rb[i]]}
+    settings = [f"{label}: {da.get(k)} → {db.get(k)}" for k, label in
+                (("storeys", "Floors"), ("internalWall", "Inner walls"), ("state", "Region")) if da.get(k) != db.get(k)]
+    if da.get("rates") != db.get("rates"):
+        settings.append("Rates changed")
+
+    sum_a, sum_b = ea["summary"], eb["summary"]
+    return jsonify({
+        "a": a, "b": b,
+        "totals": {"a": sum_a["total"], "b": sum_b["total"], "diff": round(sum_b["total"] - sum_a["total"], 2)},
+        "built_up_sqft": {"a": sum_a["built_up_sqft"], "b": sum_b["built_up_sqft"]},
+        "sections": sections, "materials": materials,
+        "changes": {"blocks": blocks, "rooms": rooms, "settings": settings},
+    })
+
+
+@app.route("/api/projects/<pid>/status", methods=["POST"])
+def api_set_status(pid):
+    d = body()
+    return jsonify(store.set_status(pid, d.get("author"), d.get("status"), d.get("note", "")))
+
+
+@app.route("/api/projects/<pid>/members", methods=["POST"])
+def api_add_member(pid):
+    d = body()
+    return jsonify({"members": store.add_member(pid, d.get("author"), d.get("name"), d.get("role"))}), 201
+
+
+@app.route("/api/projects/<pid>/members/<int:mid>", methods=["DELETE"])
+def api_remove_member(pid, mid):
+    return jsonify({"members": store.remove_member(pid, request.args.get("author"), mid)})
+
+
+@app.route("/api/projects/<pid>/comments", methods=["GET"])
+def api_list_comments(pid):
+    return jsonify({"comments": store.list_comments(pid)})
+
+
+@app.route("/api/projects/<pid>/comments", methods=["POST"])
+def api_add_comment(pid):
+    d = body()
+    return jsonify(store.add_comment(pid, d.get("author"), d.get("text"), d.get("rev"),
+                                     d.get("x"), d.get("z"), d.get("assignee", ""))), 201
+
+
+@app.route("/api/projects/<pid>/comments/<int:cid>", methods=["PATCH"])
+def api_comment_status(pid, cid):
+    d = body()
+    return jsonify({"comments": store.set_comment_status(pid, cid, d.get("author"), d.get("status"))})
+
+
+@app.route("/api/projects/<pid>/activity", methods=["GET"])
+def api_activity(pid):
+    return jsonify({"activity": store.list_activity(pid)})
 
 
 # ============================================================
