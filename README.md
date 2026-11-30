@@ -41,6 +41,20 @@ Web-based 3D construction planning and material cost estimation.
    **CSV for Excel**.
 10. **Save / Open** the project as a file to share it with a contractor or keep a backup.
 
+### Workspace
+
+- The model fills the screen. Tools sit in a **floating toolbar** at the bottom (block tools in 3D, drawing tools on
+  the plan); camera presets (3D, top, front, side), roof toggle and level cut sit top-right of the 3D view.
+- The left **Design** panel holds dimensions, rooms and the door/window schedule. The right panel has three tabs:
+  **Inspector** (options for the active tool or the selected room, door, window, stair, shape or roof — it opens by
+  itself when there is something to show), **Estimate** and **Checks**. Hide either panel with its arrow or the
+  `[` and `]` keys. The total cost always shows in the top bar.
+- **Light (Studio) and dark (Obsidian) themes** — follows the system setting until you pick one.
+- **Ctrl/⌘+K** opens a command box: type to find any tool, view, drawing, floor, export or finish preset.
+  Single keys pick tools: A/R/P in 3D; M room, W wall, D door, N window, E erase, X cut, B slab, S stairs,
+  O shapes, F roof, C comment on the plan; 1–5 pick the block type.
+- On phones the panels open as drawers from the screen edges.
+
 ### For teams
 
 - **Shared projects** — "Share with team" stores the design on the server. Everyone sees the project list.
@@ -106,7 +120,7 @@ GitHub Actions runs the same tests on every push and pull request (`.github/work
 | `regional_prices.py` | State price multipliers |
 | `budget_optimizer.py` | Cheaper material substitutions |
 | `materials_db.py` | Material price list |
-| `static/` | Frontend: `index.html`, `app.js` (Three.js editor, 2D plan, PDF export), `hub.js` (team workspace), `style.css`, `legal.html` |
+| `static/` | Frontend: `index.html`, `app.js` (Three.js editor, 2D plan, PDF export), `hub.js` (team workspace), `ui.js` (themes, panels, command box), `style.css` + `ui.css`, `legal.html` |
 
 ## API
 

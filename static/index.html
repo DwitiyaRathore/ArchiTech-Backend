@@ -1,13 +1,21 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ArchiTech Planner</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23c8572c'/%3E%3Cpath d='M16 0v16H0z' fill='%23e08a5f'/%3E%3C/svg%3E">
+  <script>
+    // pick the theme before first paint (saved choice, else the system setting)
+    try {
+      const t = localStorage.getItem('architech.theme');
+      document.documentElement.dataset.theme = t || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    } catch { /* default light */ }
+  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/ui.css">
   <script type="importmap">
     {
       "imports": {
@@ -19,21 +27,50 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
 </head>
-<body>
+<body data-view="3d" data-drawmode="plan">
+  <!-- ── Top bar ─────────────────────────────────────────── -->
   <header class="topbar">
     <div class="brand">
       <span class="logo" aria-hidden="true"></span>
-      <span>ArchiTech</span>
+      <span class="brand-name">ArchiTech</span>
     </div>
     <input id="projectName" class="project-name" value="My House" aria-label="Design name">
     <button id="projectChip" class="chip" title="Open the Project tab"></button>
+
+    <nav class="tabs" role="tablist" aria-label="Workspace">
+      <button role="tab" data-view="3d" class="active">3D</button>
+      <button role="tab" data-view="2d">Plan</button>
+      <button role="tab" data-view="hub">Project</button>
+    </nav>
+    <span class="floor-pick" id="floorPick" hidden>
+      <select id="floorSel" aria-label="Floor being edited"></select>
+      <button id="copyFloorBtn" class="btn ghost small" title="Replace this floor with a copy of the floor below">Copy below</button>
+    </span>
+
     <div class="top-actions">
-      <button id="undoBtn" class="btn ghost" title="Undo (Ctrl/Cmd+Z)">Undo</button>
-      <button id="openBtn" class="btn ghost" title="Open a project file from your computer">Open</button>
-      <button id="saveBtn" class="btn ghost" title="Download the project as a file">Download</button>
-      <button id="saveRevBtn" class="btn" title="Save a new revision to the team workspace">Save revision</button>
+      <button id="topTotal" class="total-pill" title="Estimated total — open the estimate">—</button>
+      <button id="undoBtn" class="icon-btn" title="Undo (Ctrl/Cmd+Z)" aria-label="Undo">
+        <svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>
+      </button>
+      <button id="cmdBtn" class="icon-btn kbd-btn" title="Search tools and commands (Ctrl/Cmd+K)" aria-label="Search commands">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><kbd>⌘K</kbd>
+      </button>
+      <button id="themeBtn" class="icon-btn" title="Switch light / dark theme" aria-label="Switch theme">
+        <svg class="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+        <svg class="moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+      </button>
+      <details class="menu">
+        <summary class="btn ghost">File</summary>
+        <div class="menu-list">
+          <button id="openBtn" title="Open a project file from your computer">Open project file…</button>
+          <button id="saveBtn" title="Download the project as a file">Download project file</button>
+          <button id="exportPlanBtn">Drawings PDF (plans, elevations, section)</button>
+          <button id="csvBtn">Bill of quantities for Excel (CSV)</button>
+          <a href="/static/legal.html" target="_blank" rel="noopener">Disclaimer &amp; notices</a>
+        </div>
+      </details>
       <input id="openFile" type="file" accept=".json,application/json" hidden>
-      <button id="exportPlanBtn" class="btn" title="Export the 2D floor plan as PDF">Plan PDF</button>
+      <button id="saveRevBtn" class="btn" title="Save a new revision to the team workspace">Save revision</button>
       <button id="exportBoqBtn" class="btn primary" title="Export the bill of quantities as PDF">BoQ PDF</button>
     </div>
   </header>
@@ -44,9 +81,15 @@
     <button id="noticeOk" class="btn small">I understand</button>
   </div>
 
-  <div class="layout">
-    <!-- ── LEFT: structure + tools ───────────────────────── -->
-    <aside class="panel left">
+  <div class="workspace">
+    <!-- ── LEFT: design ─────────────────────────────────── -->
+    <aside class="panel left" id="leftPanel" aria-label="Design">
+      <div class="panel-head">
+        <span>Design</span>
+        <button class="icon-btn small" data-collapse="left" title="Hide panel ( [ )" aria-label="Hide design panel">
+          <svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
+        </button>
+      </div>
       <section>
         <h2>Structure</h2>
         <div class="dims">
@@ -78,72 +121,8 @@
       </section>
 
       <section data-view="3d">
-        <h2>3D tools</h2>
-        <div class="seg" id="tool3d">
-          <button data-tool="add" class="active">Add</button>
-          <button data-tool="remove">Remove</button>
-          <button data-tool="paint">Paint</button>
-        </div>
-        <div class="swatches" id="typePicker"></div>
-        <label class="check"><input type="checkbox" id="showRoof" checked> Show roof</label>
-        <label class="range">Cut-away above level <span id="cutVal"></span>
-          <input type="range" id="cutLevel" min="0" max="11" value="11">
-        </label>
-        <p class="note">Click to apply. Drag to orbit, right-drag to pan, scroll to zoom. Shift+click removes. Keys 1–5 pick a type.</p>
-      </section>
-
-      <section data-view="2d" hidden>
-        <h2>Drawing</h2>
-        <div class="seg" id="drawMode">
-          <button data-mode="plan" class="active">Plan</button>
-          <button data-mode="elevation">Elevation</button>
-          <button data-mode="section">Section</button>
-        </div>
-        <label class="field" id="elevSideWrap" hidden>View from
-          <select id="elevSide"><option value="front">Front</option><option value="back">Back</option>
-            <option value="left">Left side</option><option value="right">Right side</option></select>
-        </label>
-        <label class="field" id="secWrap" hidden>Section A–A
-          <select id="secZ"></select>
-        </label>
-        <p class="note">Elevations and the section are drawn from the model; the section line A–A shows on the plans.</p>
-      </section>
-
-      <section data-view="2d" class="plan-only" hidden>
-        <h2>Plan tools</h2>
-        <div class="seg wrap" id="tool2d">
-          <button data-tool="room" class="active">Room</button>
-          <button data-tool="wall">Wall</button>
-          <button data-tool="door">Door</button>
-          <button data-tool="window">Window</button>
-          <button data-tool="erase">Erase</button>
-          <button data-tool="cut" title="Remove an area of this floor">Cut area</button>
-          <button data-tool="slab" title="Add floor and roof slab">Add slab</button>
-          <button data-tool="stairs" title="Draw a staircase">Stairs</button>
-          <button data-tool="shape" title="Circles, ovals, polygons and bays">Shapes</button>
-          <button data-tool="roof" title="Domes, cones, spires and pitched roofs">Roof / dome</button>
-          <button data-tool="comment">Comment</button>
-        </div>
-        <p class="note" id="tool2dHint"></p>
-        <div id="openingPanel" class="opening-panel" hidden>
-          <h3 id="openingTitle">New door size</h3>
-          <div class="dims">
-            <label>Width<select id="opW"></select></label>
-            <label>Height<select id="opH"></select></label>
-            <label id="opSillWrap">Sill<select id="opSill"></select></label>
-          </div>
-          <label class="op-type">Type<select id="opType"></select></label>
-          <p class="note" id="openingNote"></p>
-          <button id="opRemove" class="btn small" hidden>Remove this opening</button>
-        </div>
-        <div id="stairPanel" class="opening-panel" hidden></div>
-        <div id="shapePanel" class="opening-panel" hidden></div>
-        <div id="roofPanel" class="opening-panel" hidden></div>
-      </section>
-
-      <section data-view="2d" class="plan-only" data-tool-only="comment" hidden>
-        <h2>Review comments</h2>
-        <div id="commentPanel"></div>
+        <h2>Navigating</h2>
+        <p class="note">Drag to orbit, right-drag to pan, scroll to zoom. Click to add, remove or paint blocks with the toolbar below. Shift+click removes. Keys 1–5 pick a block type.</p>
       </section>
 
       <section data-view="2d" class="plan-only" hidden>
@@ -160,35 +139,89 @@
         </datalist>
       </section>
 
-      <section data-view="2d" class="plan-only" data-needs-room="1" hidden>
-        <h2>Room finishes <span class="muted" id="rfName"></span></h2>
-        <div id="roomFinish" class="room-finish"></div>
-      </section>
-
       <section data-view="2d" class="plan-only" hidden>
         <h2>Door &amp; window schedule <span class="muted" id="schedFloor"></span></h2>
         <table class="bill" id="scheduleTable"></table>
       </section>
     </aside>
 
-    <!-- ── CENTER: viewport ──────────────────────────────── -->
+    <!-- ── CENTRE: viewport ─────────────────────────────── -->
     <main class="stage">
-      <div class="tabs" role="tablist">
-        <button role="tab" data-view="3d" class="active">3D model</button>
-        <button role="tab" data-view="2d">2D floor plan</button>
-        <button role="tab" data-view="hub">Project &amp; team</button>
-        <span class="floor-pick" id="floorPick" hidden>
-          <label>Editing <select id="floorSel" aria-label="Floor being edited"></select></label>
-          <button id="copyFloorBtn" class="btn ghost small" title="Replace this floor with a copy of the floor below">Copy floor below</button>
-        </span>
-        <button id="fitBtn" class="btn ghost small">Reset view</button>
-      </div>
       <div class="lockbar" id="lockBanner" hidden></div>
       <div class="viewport" id="viewport">
         <div id="view3d" class="view"></div>
         <div id="view2d" class="view" hidden><canvas id="planCanvas" role="img" aria-label="2D drawing of the design: floor plan, elevation or section"></canvas></div>
         <div id="viewHub" class="view hub-view" hidden></div>
+
+        <!-- panel toggles on the viewport edges -->
+        <button class="edge-toggle left" data-collapse="left" title="Show the design panel ( [ )" aria-label="Show design panel">
+          <svg viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>
+        </button>
+        <button class="edge-toggle right" data-collapse="right" title="Show the side panel ( ] )" aria-label="Show side panel">
+          <svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
+        </button>
+
+        <!-- 2D drawing mode (top-left) -->
+        <div class="float drawbar" data-float-view="2d">
+          <div class="seg" id="drawMode">
+            <button data-mode="plan" class="active">Plan</button>
+            <button data-mode="elevation">Elevation</button>
+            <button data-mode="section">Section</button>
+          </div>
+          <label id="elevSideWrap" hidden><span class="sr">View from</span>
+            <select id="elevSide"><option value="front">Front</option><option value="back">Back</option>
+              <option value="left">Left side</option><option value="right">Right side</option></select>
+          </label>
+          <label id="secWrap" hidden><span class="sr">Section A–A</span><select id="secZ"></select></label>
+        </div>
+
+        <!-- 3D view controls (bottom-right) -->
+        <div class="float viewctl" data-float-view="3d">
+          <div class="seg cams" role="group" aria-label="Camera">
+            <button data-cam="iso" title="3D view">3D</button>
+            <button data-cam="top" title="Top view">Top</button>
+            <button data-cam="front" title="Front view">Front</button>
+            <button data-cam="side" title="Side view">Side</button>
+          </div>
+          <label class="check"><input type="checkbox" id="showRoof" checked> Roof</label>
+          <label class="range" title="Hide everything above this level"><span>Cut <span id="cutVal"></span></span>
+            <input type="range" id="cutLevel" min="0" max="11" value="11">
+          </label>
+          <button id="fitBtn" class="btn ghost small" title="Fit the model in view">Fit</button>
+        </div>
+
         <div class="hud" id="hud"></div>
+
+        <!-- floating toolbar (bottom-centre) -->
+        <div class="dock" role="toolbar" aria-label="Tools">
+          <div class="dock-row" data-float-view="3d">
+            <div class="seg tools" id="tool3d">
+              <button data-tool="add" class="active" title="Add blocks (A)"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M12 8v8M8 12h8"/></svg><span>Add</span></button>
+              <button data-tool="remove" title="Remove blocks (R)"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 12h8"/></svg><span>Remove</span></button>
+              <button data-tool="paint" title="Paint blocks (P)"><svg viewBox="0 0 24 24"><path d="M18 3 9 12l3 3 9-9z"/><path d="M9 12c-3 0-5 2-5 5 0 2-1 3-2 4 4 0 9-1 10-6"/></svg><span>Paint</span></button>
+            </div>
+            <span class="dock-sep"></span>
+            <div class="swatches" id="typePicker"></div>
+          </div>
+          <div class="dock-row plan-only" data-float-view="2d">
+            <div class="seg tools" id="tool2d">
+              <button data-tool="room" class="active" title="Room (M)"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="1" stroke-dasharray="3 2"/></svg><span>Room</span></button>
+              <button data-tool="wall" title="Wall (W)"><svg viewBox="0 0 24 24"><path d="M4 7h16v4H4zM4 13h16v4H4z"/></svg><span>Wall</span></button>
+              <button data-tool="door" title="Door (D)"><svg viewBox="0 0 24 24"><path d="M5 20V4h1v16M6 4a14 14 0 0 1 13 13"/><path d="M3 20h18"/></svg><span>Door</span></button>
+              <button data-tool="window" title="Window (N)"><svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12"/><path d="M12 6v12M4 12h16"/></svg><span>Window</span></button>
+              <button data-tool="erase" title="Erase walls (E)"><svg viewBox="0 0 24 24"><path d="m7 21-4-4L14 6l6 6-9 9z"/><path d="M11 21h10"/></svg><span>Erase</span></button>
+              <span class="dock-sep"></span>
+              <button data-tool="cut" title="Cut an area out of this floor (X)"><svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12"/></svg><span>Cut</span></button>
+              <button data-tool="slab" title="Add floor and roof slab (B)"><svg viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/></svg><span>Slab</span></button>
+              <button data-tool="stairs" title="Stairs (S)"><svg viewBox="0 0 24 24"><path d="M3 20h5v-5h5v-5h5V5h3"/></svg><span>Stairs</span></button>
+              <button data-tool="shape" title="Circles, ovals, polygons and bays (O)"><svg viewBox="0 0 24 24"><circle cx="9" cy="12" r="5"/><path d="m16 6 4 2.3v4.6L16 15.2l-4-2.3"/></svg><span>Shapes</span></button>
+              <button data-tool="roof" title="Domes, cones, spires and pitched roofs (F)"><svg viewBox="0 0 24 24"><path d="M3 12 12 4l9 8"/><path d="M5 11v9h14v-9"/></svg><span>Roof</span></button>
+              <span class="dock-sep"></span>
+              <button data-tool="comment" title="Review comment (C)"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span>Comment</span></button>
+            </div>
+          </div>
+          <p class="dock-hint" id="tool2dHint" data-float-view="2d"></p>
+        </div>
       </div>
       <footer class="stage-foot">
         Indicative estimate · not a structural design ·
@@ -196,97 +229,151 @@
       </footer>
     </main>
 
-    <!-- ── RIGHT: estimate ───────────────────────────────── -->
-    <aside class="panel right">
-      <section>
-        <h2>Pricing</h2>
-        <label class="field">State
-          <select id="stateSelect"><option value="">Base price (no region)</option></select>
-        </label>
-        <label class="field">Budget (₹)
-          <input id="budget" type="number" min="0" step="10000" placeholder="e.g. 250000">
-        </label>
-      </section>
-
-      <section>
-        <div class="total">
-          <span class="muted">Estimated total</span>
-          <strong id="grandTotal">—</strong>
-          <span class="muted small" id="totalNote"></span>
+    <!-- ── RIGHT: inspector / estimate / checks ─────────── -->
+    <aside class="panel right" id="rightPanel" aria-label="Details">
+      <div class="panel-head tabs-head">
+        <div class="rtabs" role="tablist" aria-label="Side panel">
+          <button role="tab" data-pane="inspect">Inspector</button>
+          <button role="tab" data-pane="estimate" class="active">Estimate</button>
+          <button role="tab" data-pane="checks">Checks <span class="count-dot" id="checksDot" hidden></span></button>
         </div>
-        <div id="benchmark" class="benchmark"></div>
-        <div id="optimizer"></div>
-        <p class="error" id="estimateError" hidden></p>
-      </section>
+        <button class="icon-btn small" data-collapse="right" title="Hide panel ( ] )" aria-label="Hide side panel">
+          <svg viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>
+        </button>
+      </div>
 
-      <section>
-        <h2>Design checks <span class="muted" id="checksCount"></span></h2>
-        <ul id="checksList" class="checks"></ul>
-        <p class="note">Guidelines from the National Building Code 2016; local bye-laws may differ. Click a check to find it.</p>
-      </section>
-
-      <section>
-        <h2>Cost breakdown</h2>
-        <table class="bill"><tbody id="sectionBody"></tbody></table>
-      </section>
-
-      <section>
-        <h2>Payment schedule</h2>
-        <table class="bill">
-          <thead><tr><th>Stage</th><th class="num">%</th><th class="num">Amount</th></tr></thead>
-          <tbody id="stageBody"></tbody>
-        </table>
-        <p class="note">Typical stage-wise cash flow, useful for planning a loan or contractor payments.</p>
-      </section>
-
-      <section>
-        <h2>Materials to buy</h2>
-        <div class="table-wrap">
-          <table class="bill">
-            <thead><tr><th>Material</th><th class="num">Qty</th><th class="num">Cost</th></tr></thead>
-            <tbody id="billBody"></tbody>
-          </table>
-        </div>
-        <button id="csvBtn" class="btn small" style="margin-top:10px">Download BoQ for Excel (CSV)</button>
-      </section>
-
-      <section>
-        <details id="finishBox">
-          <summary>Room finish schedule</summary>
-          <table class="bill"><tbody id="finishBody"></tbody></table>
-          <p class="note">Select a room on the 2D plan to change its flooring, wall tiles, paint and ceiling.</p>
-        </details>
-      </section>
-
-      <section>
-        <details id="ratesBox">
-          <summary>Edit rates <span class="muted small" id="ratesChanged"></span></summary>
-          <p class="note">Pick a finish level, or enter your local prices in whatever unit your supplier quotes — quantities to buy switch to the same unit. Rates are national base prices in ₹ incl. GST; the state multiplier is applied on top.</p>
-          <div class="seg" id="presets">
-            <button data-preset="basic">Basic</button>
-            <button data-preset="standard">Standard</button>
-            <button data-preset="premium">Premium</button>
+      <!-- Inspector: the active tool's options, or the selected item's properties -->
+      <div class="pane" data-pane="inspect" hidden>
+        <section data-view="2d" class="plan-only insp" hidden>
+          <div id="openingPanel" class="opening-panel" hidden>
+            <h3 id="openingTitle">New door size</h3>
+            <div class="dims">
+              <label>Width<select id="opW"></select></label>
+              <label>Height<select id="opH"></select></label>
+              <label id="opSillWrap">Sill<select id="opSill"></select></label>
+            </div>
+            <label class="op-type">Type<select id="opType"></select></label>
+            <p class="note" id="openingNote"></p>
+            <button id="opRemove" class="btn small" hidden>Remove this opening</button>
           </div>
-          <div id="ratesForm" class="rates"></div>
-          <button id="ratesReset" class="btn small">Reset to defaults</button>
-        </details>
-      </section>
+          <div id="stairPanel" class="opening-panel" hidden></div>
+          <div id="shapePanel" class="opening-panel" hidden></div>
+          <div id="roofPanel" class="opening-panel" hidden></div>
+        </section>
+        <section data-view="2d" class="plan-only insp" data-tool-only="comment" hidden>
+          <h2>Review comments</h2>
+          <div id="commentPanel"></div>
+        </section>
+        <section data-view="2d" class="plan-only insp" data-needs-room="1" hidden>
+          <h2>Room finishes <span class="muted" id="rfName"></span></h2>
+          <div id="roomFinish" class="room-finish"></div>
+        </section>
+        <div class="insp-empty" id="inspEmpty">
+          <svg viewBox="0 0 24 24"><path d="M4 4l7 17 2-7 7-2z"/></svg>
+          <p>Pick a tool or select a room, door, window, stair or roof on the plan to see its options here.</p>
+        </div>
+      </div>
 
-      <section>
-        <details>
-          <summary>Assumptions</summary>
-          <ul id="assumptions" class="assumptions"></ul>
-        </details>
-      </section>
+      <!-- Estimate -->
+      <div class="pane" data-pane="estimate">
+        <section>
+          <div class="total">
+            <span class="muted">Estimated total</span>
+            <strong id="grandTotal">—</strong>
+            <span class="muted small" id="totalNote"></span>
+          </div>
+          <div id="benchmark" class="benchmark"></div>
+          <div id="optimizer"></div>
+          <p class="error" id="estimateError" hidden></p>
+        </section>
+        <section>
+          <h2>Pricing</h2>
+          <div class="dims two">
+            <label>Region
+              <select id="stateSelect"><option value="">Base price (no region)</option></select>
+            </label>
+            <label>Budget (₹)
+              <input id="budget" type="number" min="0" step="10000" placeholder="e.g. 250000">
+            </label>
+          </div>
+        </section>
+        <section>
+          <h2>Cost breakdown</h2>
+          <table class="bill"><tbody id="sectionBody"></tbody></table>
+        </section>
+        <section>
+          <h2>Materials to buy</h2>
+          <div class="table-wrap">
+            <table class="bill">
+              <thead><tr><th>Material</th><th class="num">Qty</th><th class="num">Cost</th></tr></thead>
+              <tbody id="billBody"></tbody>
+            </table>
+          </div>
+        </section>
+        <section>
+          <details>
+            <summary>Payment schedule</summary>
+            <table class="bill">
+              <thead><tr><th>Stage</th><th class="num">%</th><th class="num">Amount</th></tr></thead>
+              <tbody id="stageBody"></tbody>
+            </table>
+            <p class="note">Typical stage-wise cash flow, useful for planning a loan or contractor payments.</p>
+          </details>
+        </section>
+        <section>
+          <details id="finishBox">
+            <summary>Room finish schedule</summary>
+            <table class="bill"><tbody id="finishBody"></tbody></table>
+            <p class="note">Select a room on the plan to change its flooring, wall tiles, paint and ceiling.</p>
+          </details>
+        </section>
+        <section>
+          <details id="ratesBox">
+            <summary>Rates <span class="muted small" id="ratesChanged"></span></summary>
+            <p class="note">Pick a finish level, or enter your local prices in whatever unit your supplier quotes — quantities to buy switch to the same unit. The region multiplier is applied on top.</p>
+            <div class="seg" id="presets">
+              <button data-preset="basic">Basic</button>
+              <button data-preset="standard">Standard</button>
+              <button data-preset="premium">Premium</button>
+            </div>
+            <div id="ratesForm" class="rates"></div>
+            <button id="ratesReset" class="btn small">Reset to defaults</button>
+          </details>
+        </section>
+        <section>
+          <details>
+            <summary>Assumptions</summary>
+            <ul id="assumptions" class="assumptions"></ul>
+          </details>
+        </section>
+        <section>
+          <details>
+            <summary>Blocks in the model</summary>
+            <div class="counts" id="counts"></div>
+          </details>
+        </section>
+      </div>
 
-      <section>
-        <h2>Blocks</h2>
-        <div class="counts" id="counts"></div>
-      </section>
+      <!-- Checks -->
+      <div class="pane" data-pane="checks" hidden>
+        <section>
+          <h2>Design checks <span class="muted" id="checksCount"></span></h2>
+          <ul id="checksList" class="checks"></ul>
+          <p class="note">Guidelines from the National Building Code 2016; local bye-laws may differ. Click a check to find it.</p>
+        </section>
+      </div>
     </aside>
   </div>
 
+  <!-- Command palette -->
+  <dialog id="cmdk" class="cmdk" aria-label="Command palette">
+    <input id="cmdkInput" placeholder="Search tools, views, floors, rooms, exports…" autocomplete="off" aria-label="Search commands">
+    <ul id="cmdkList" role="listbox"></ul>
+    <p class="cmdk-foot"><kbd>↑</kbd><kbd>↓</kbd> to move · <kbd>Enter</kbd> to run · <kbd>Esc</kbd> to close</p>
+  </dialog>
+
   <dialog id="hubDialog" class="hub-dialog"></dialog>
+  <script type="module" src="/static/ui.js"></script>
   <script type="module" src="/static/app.js"></script>
 </body>
 </html>

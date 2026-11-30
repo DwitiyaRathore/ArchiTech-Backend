@@ -1010,7 +1010,10 @@ function load() {
 const view3d = $('view3d');
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-renderer.setClearColor(0xeef0f2);
+// 3D background and grid follow the light / dark theme.
+const THEME_3D = { light: { bg: 0xeef0f2, grid: [0xb9bcc2, 0xd6d8dc] }, dark: { bg: 0x12151b, grid: [0x3a414e, 0x262b35] } };
+const theme3d = () => THEME_3D[document.documentElement.dataset.theme] || THEME_3D.light;
+renderer.setClearColor(theme3d().bg);
 view3d.appendChild(renderer.domElement);
 renderer.domElement.setAttribute('role', 'img');
 renderer.domElement.setAttribute('aria-label', '3D model of the design. Drag to orbit, scroll to zoom.');
@@ -1105,19 +1108,28 @@ function rebuild3d() {
   const size = Math.max(S.nx, S.nz) + 8;
   rebuildStairs3d();
   rebuildRoofs3d();
-  grid = new THREE.GridHelper(size, size, 0xb9bcc2, 0xd6d8dc);
+  grid = new THREE.GridHelper(size, size, ...theme3d().grid);
   grid.position.y = -0.001;
   scene.add(grid);
   groundPlane.scale.set(size * 4, 1, size * 4);
 }
 
-function fitCamera() {
+function fitCamera(view = S.camView || 'iso') {
+  S.camView = view;
   const h = S.storeys * storeyLevels();
   // narrow (portrait) views need the camera further back to fit the width
-  const span = Math.max(S.nx, S.nz, h * 1.5) * Math.max(1, 1.1 / Math.max(camera.aspect, 0.3));
-  camera.position.set(span * 0.9, span * 0.85, span * 1.25);
-  controls.target.set(0, h * 0.4, 0);
+  const span = Math.max(S.nx, S.nz, h * 1.5) * Math.max(1, 1.45 / Math.max(camera.aspect, 0.3));
+  const d = span * 1.7;
+  const pos = {
+    iso: [span * 0.9, span * 0.85, span * 1.25],
+    top: [0, d * 1.1, 0.001],            // a hair off vertical keeps the orbit controls stable
+    front: [0, h * 0.5, d],
+    side: [d, h * 0.5, 0],
+  }[view];
+  camera.position.set(...pos);
+  controls.target.set(0, view === 'top' ? 0 : h * 0.4, 0);
   controls.update();
+  document.querySelectorAll('[data-cam]').forEach((b) => b.classList.toggle('active', b.dataset.cam === view));
 }
 
 function resize3d() {
@@ -1559,15 +1571,24 @@ function renderPlan() {
   }
   const ctx = planCanvas.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = '#fbfaf7';
+  ctx.fillRect(0, 0, w, h);
+  // keep the drawing clear of the floating bars at the top and bottom of the viewport
+  const bar = (sel) => { const el = document.querySelector(sel); return el && el.offsetParent ? el.offsetHeight : 0; };
+  const top = bar('.drawbar') ? bar('.drawbar') + 12 : 0;
+  const bottom = Math.min(h * 0.3, bar('.dock') + 8);
+  const dh = Math.max(120, h - top - bottom);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, top * dpr);
   if (S.drawMode !== 'plan') {
     planLayout = null;
-    drawElevation(ctx, w, h, S.drawMode === 'section' ? { kind: 'section', z: sectionZ() } : { kind: 'elevation', side: S.elevSide });
+    drawElevation(ctx, w, dh, S.drawMode === 'section' ? { kind: 'section', z: sectionZ() } : { kind: 'elevation', side: S.elevSide });
     return;
   }
-  planLayout = drawPlan(ctx, w, h, {
+  planLayout = drawPlan(ctx, w, dh, {
     selected: S.selectedRoom, drag: planDrag, hover: planHover,
     opening: (S.tool2d === 'door' || S.tool2d === 'window') ? S.selectedOpening : null,
   });
+  planLayout = { ...planLayout, oy: planLayout.oy + top };
 }
 
 function planCellAt(ev, clampToGrid = false) {
@@ -2991,6 +3012,7 @@ function syncControls() {
 
 function setView(v) {
   S.view = v;
+  document.body.dataset.view = v;
   document.querySelectorAll('.tabs [role=tab]').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
   updateToolSections();
   $('view3d').hidden = v !== '3d';
@@ -3005,7 +3027,8 @@ function setView(v) {
 }
 // Left-panel sections follow the view, and some only show for one plan tool.
 function updateToolSections() {
-  document.querySelectorAll('.panel.left section[data-view]').forEach((sec) => {
+  document.body.dataset.drawmode = S.drawMode;
+  document.querySelectorAll('section[data-view]').forEach((sec) => {
     sec.hidden = sec.dataset.view !== S.view || (sec.dataset.toolOnly && sec.dataset.toolOnly !== S.tool2d)
       || (sec.dataset.needsRoom && !S.rooms.some((r) => r.id === S.selectedRoom))
       || (sec.classList.contains('plan-only') && S.drawMode !== 'plan');
@@ -3112,6 +3135,9 @@ function initUI() {
 
   document.querySelectorAll('.tabs [role=tab]').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
   $('fitBtn').addEventListener('click', () => { if (S.view === '3d') fitCamera(); else renderPlan(); });
+  document.querySelectorAll('[data-cam]').forEach((b) => b.addEventListener('click', () => fitCamera(b.dataset.cam)));
+  window.addEventListener('architech:theme', () => { renderer.setClearColor(theme3d().bg); rebuild3d(); renderPlan(); });
+  window.addEventListener('architech:layout', () => { resize3d(); renderPlan(); });
 
   $('showRoof').addEventListener('change', (e) => { S.showRoof = e.target.checked; rebuild3d(); });
   $('cutLevel').addEventListener('input', (e) => { S.cutLevel = +e.target.value; syncControls(); rebuild3d(); });
@@ -3160,6 +3186,12 @@ function initUI() {
     }
     const i = Number(e.key);
     if (i >= 1 && i <= 5) setType(TYPES[i - 1]);
+    // single-letter tool shortcuts (the toolbar tooltips show them)
+    const k = e.key.toLowerCase();
+    const keys3d = { a: 'add', r: 'remove', p: 'paint' };
+    const keys2d = { m: 'room', w: 'wall', d: 'door', n: 'window', e: 'erase', x: 'cut', b: 'slab', s: 'stairs', o: 'shape', f: 'roof', c: 'comment' };
+    if (S.view === '3d' && keys3d[k]) document.querySelector(`#tool3d [data-tool="${keys3d[k]}"]`)?.click();
+    if (S.view === '2d' && S.drawMode === 'plan' && keys2d[k]) setTool2d(keys2d[k]);
     if ((e.key === 'Delete' || e.key === 'Backspace') && S.selectedOpening && S.view === '2d'
       && (S.tool2d === 'door' || S.tool2d === 'window')) {
       $('opRemove').click();

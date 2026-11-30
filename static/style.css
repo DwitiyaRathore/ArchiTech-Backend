@@ -157,21 +157,7 @@ table.bill { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .bill tr.grand td { font-weight: 700; color: var(--ink); border-top: 1px solid var(--ink); }
 .error { color: var(--warn); font-size: 12px; }
 
-/* ── Narrow screens ────────────────────────────────── */
-@media (max-width: 1100px) {
-  .layout { grid-template-columns: 240px 1fr; flex: none; }
-  .panel.right { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--line); }
-  .stage { height: calc(100vh - 55px); }
-}
-@media (max-width: 720px) {
-  .topbar { flex-wrap: wrap; }
-  .project-name { max-width: none; }
-  .top-actions { margin-left: 0; width: 100%; }
-  .top-actions .btn { flex: 1; }
-  .layout { grid-template-columns: 1fr; }
-  .stage { height: 70vh; order: -1; }
-  .panel.left { border-right: 0; }
-}
+/* Narrow screens: see ui.css */
 
 /* ── Notice, footer, benchmark, rates ─────────────── */
 .notice {
