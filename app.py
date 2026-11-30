@@ -389,7 +389,8 @@ def estimate():
         return jsonify({"bill": bill, "optimization": optimization}), 200
 
     except Exception as e:
-        return jsonify({"error": "Estimate failed.", "detail": str(e)}), 500
+        app.logger.exception("Estimate failed")
+        return jsonify({"error": "Estimate failed. Please check the design and try again."}), 500
 
 
 # ============================================================
@@ -463,7 +464,8 @@ def estimate_detailed_route():
             return jsonify(result), 400
         return jsonify(result), 200
     except Exception as e:
-        return jsonify({"error": "Estimate failed.", "detail": str(e)}), 500
+        app.logger.exception("Estimate failed")
+        return jsonify({"error": "Estimate failed. Please check the design and try again."}), 500
 
 
 # ============================================================
@@ -730,5 +732,14 @@ if __name__ == "__main__":
     # The server runs at http://localhost:5000 by default.
     # On macOS, port 5000 is often taken by AirPlay Receiver —
     # run "PORT=5050 python app.py" to use another port.
+    #
+    # Debug mode (auto-reload + in-browser debugger) is for your own machine
+    # only: the debugger can run code, so never turn it on for a shared server.
+    #   ARCHITECH_DEBUG=1 python app.py          → local development
+    #   HOST=0.0.0.0 python app.py               → reachable by your office network
     import os
-    app.run(debug=True, port=int(os.environ.get("PORT", 5000)))
+    debug = os.environ.get("ARCHITECH_DEBUG") == "1"
+    host = os.environ.get("HOST", "127.0.0.1")
+    if debug and host not in ("127.0.0.1", "localhost"):
+        raise SystemExit("Refusing to start: debug mode must not be reachable from other computers.")
+    app.run(debug=debug, host=host, port=int(os.environ.get("PORT", 5000)))

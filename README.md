@@ -65,6 +65,16 @@ Open http://localhost:5000. On macOS, if port 5000 is taken by AirPlay Receiver:
 PORT=5050 python app.py
 ```
 
+While developing, `ARCHITECH_DEBUG=1 python app.py` turns on auto-reload and the debugger (local only — the
+debugger can run code, so the app refuses to start it on a network address).
+
+To share it on your office network, run it with a production server instead of `python app.py`:
+
+```bash
+pip install waitress
+waitress-serve --host 0.0.0.0 --port 5000 app:app
+```
+
 The project autosaves in your browser.
 
 ## Tests

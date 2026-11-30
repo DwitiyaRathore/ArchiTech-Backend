@@ -489,23 +489,26 @@ def analyse(voxels):
     floor_cells = {(x, z) for x, _, z in by_type["floor"]}
     roof_cells = {(x, z) for x, _, z in by_type["roof"]}
 
-    all_xz = plan_walls | floor_cells | roof_cells
-    if all_xz:
-        min_x = min(x for x, _ in all_xz); max_x = max(x for x, _ in all_xz)
-        min_z = min(z for _, z in all_xz); max_z = max(z for _, z in all_xz)
-    else:
-        min_x = max_x = min_z = max_z = 0
+    footprint = floor_cells | plan_walls
+    all_xz = footprint | roof_cells
 
-    def on_edge(x, z):
-        return x in (min_x, max_x) or z in (min_z, max_z)
+    def outside(c):
+        return c not in footprint
 
+    def nbrs(x, z):
+        return ((x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1))
+
+    # Outer walls are the ones that face outside the building — this works for
+    # L-shapes, setbacks and courtyards, not just rectangles.
+    ext_cells = {(x, z) for (x, z) in plan_walls if any(outside(n) for n in nbrs(x, z))}
     exterior_faces = ext_blocks = int_blocks = 0
     for x, _, z in by_type["wall"]:
-        exterior_faces += (x == min_x) + (x == max_x) + (z == min_z) + (z == max_z)
-        if on_edge(x, z):
+        exterior_faces += sum(outside(n) for n in nbrs(x, z))
+        if (x, z) in ext_cells:
             ext_blocks += 1
         else:
             int_blocks += 1
+    boundary_edges = sum(outside(n) for (x, z) in footprint for n in nbrs(x, z))
 
     wall_levels = defaultdict(set)
     for x, y, z in wallish:
@@ -522,21 +525,21 @@ def analyse(voxels):
                 "cells": {(c[0], c[2]) for c in group},
                 "width": max(len(xs), len(zs)) * BLOCK, "height": len(ys) * BLOCK,
                 "sill": (min(ys) - 1) * BLOCK, "area": len(group) * FACE,
-                "exterior": any(on_edge(c[0], c[2]) for c in group),
+                "exterior": any((c[0], c[2]) in ext_cells for c in group),
             })
 
     interior_floor = floor_cells - plan_walls
-    span_x = (max_x - min_x + 1) if all_xz else 0
-    span_z = (max_z - min_z + 1) if all_xz else 0
     return {
         "wall_blocks": len(by_type["wall"]), "ext_wall_blocks": ext_blocks, "int_wall_blocks": int_blocks,
         "floor_cells": floor_cells, "floor_area": len(floor_cells) * FACE, "interior_floor_cells": interior_floor,
         "interior_floor_area": len(interior_floor) * FACE,
         "roof_cells": roof_cells, "roof_area": len(roof_cells) * FACE,
         "footprint": floor_cells | plan_walls, "built_up_area": len(floor_cells | plan_walls) * FACE,
-        "wall_length": len(plan_walls) * BLOCK, "perimeter": 2 * (span_x + span_z) * BLOCK,
+        "wall_length": len(plan_walls) * BLOCK, "ext_wall_length": len(ext_cells) * BLOCK,
+        "perimeter": boundary_edges * BLOCK,
         "wall_height": wall_height, "exterior_wall_area": exterior_faces * FACE,
-        "columns": count_columns(plan_walls), "openings": openings,
+        "columns": count_columns(plan_walls), "ext_columns": count_columns(ext_cells) if ext_cells else 0,
+        "openings": openings,
     }
 
 
@@ -563,10 +566,16 @@ def take_off(floors, internal_wall=0.115, opening_specs=None, edge="parapet"):
         m["steel"] = volume * STEEL_KG_PER_M3[kind]
         return m
 
+    # 115 mm partitions are not structural: they sit on the slab, so columns,
+    # footings and beams follow the outer (and any 230 mm inner) walls only.
+    structural_partitions = internal_wall >= 0.2
+    for g in gs:
+        g["frame_columns"] = g["columns"] if structural_partitions else g["ext_columns"]
+        g["frame_length"] = g["wall_length"] if structural_partitions else g["ext_wall_length"]
     side, depth = FOOTING_BY_STOREYS[N]
     col_w, col_d = COLUMN_BY_STOREYS[N]
     beam_area = BEAM_SIZE[0] * BEAM_SIZE[1]
-    n_col0 = g0["columns"] if g0["wall_length"] > 0 else 0
+    n_col0 = g0["frame_columns"] if g0["wall_length"] > 0 else 0
 
     # 1–2. Earthwork and foundation (from the ground-floor column grid)
     pit = (side + 0.4) ** 2 * FOUNDATION_DEPTH
@@ -578,12 +587,12 @@ def take_off(floors, internal_wall=0.115, opening_specs=None, edge="parapet"):
 
     # 3. RCC frame — columns rise floor by floor
     col_vol = n_col0 * col_w * col_d * (FOUNDATION_DEPTH + PLINTH_HEIGHT)
-    col_vol += sum((g["columns"] if g["wall_length"] else 0) * col_w * col_d * (g["wall_height"] + SLAB_THICKNESS) for g in gs)
+    col_vol += sum((g["frame_columns"] if g["wall_length"] else 0) * col_w * col_d * (g["wall_height"] + SLAB_THICKNESS) for g in gs)
     work("RCC frame", 1, f"RCC M20 columns ({int(col_w * 1000)}×{int(col_d * 1000)} mm, {n_col0} at ground)",
          col_vol, "m³", rcc(col_vol, "column"))
-    plinth = g0["wall_length"] * beam_area
+    plinth = g0["frame_length"] * beam_area
     work("RCC frame", 0, "Plinth beam 230×300 mm", plinth, "m³", rcc(plinth, "beam"))
-    beams = sum(g["wall_length"] for g in gs) * beam_area
+    beams = sum(g["frame_length"] for g in gs) * beam_area
     work("RCC frame", 1, "Floor / roof beams 230×300 mm", beams, "m³", rcc(beams, "beam"))
     lintel = sum((o["width"] + 2 * LINTEL_BEARING) * EXTERNAL_WALL * LINTEL_DEPTH for g in gs for o in g["openings"])
     work("RCC frame", 1, "Lintels over doors and windows", lintel, "m³", rcc(lintel, "lintel"))
@@ -637,9 +646,9 @@ def take_off(floors, internal_wall=0.115, opening_specs=None, edge="parapet"):
     # 5–6. Masonry and plaster, floor by floor
     ext_vol = int_vol = ext_area = int_area = 0.0
     for g in gs:
-        n_col = g["columns"] if g["wall_length"] else 0
+        n_col = g["frame_columns"] if g["wall_length"] else 0
         gross = g["wall_blocks"] * FACE
-        strip = g["wall_length"] * BEAM_SIZE[1] + n_col * col_d * g["wall_height"]
+        strip = g["frame_length"] * BEAM_SIZE[1] + n_col * col_d * g["wall_height"]
         ratio = max(0.0, gross - strip) / gross if gross else 0
         ext_vol += g["ext_wall_blocks"] * FACE * ratio * EXTERNAL_WALL
         int_vol += g["int_wall_blocks"] * FACE * ratio * internal_wall
@@ -951,7 +960,8 @@ def estimate_detailed(voxels=None, rooms=None, state=None, rates=None, budget=No
             "each floor measured from its own layout; RCC frame with isolated footings.",
             f"Outer walls 230 mm, inner walls {int(internal_wall * 1000)} mm brickwork. Roof, terrace and balcony "
             f"edges: {EDGES[edge][0].lower()}; open terraces are waterproofed. Stair treads in granite.",
-            f"{meta['n_col0']} ground-floor columns at corners, junctions and every ≤3.6 m; footings "
+            f"{meta['n_col0']} ground-floor columns at corners, junctions and every ≤3.6 m of the "
+            f"{'load-bearing' if internal_wall >= 0.2 else 'outer'} walls (115 mm partitions sit on the slab); footings "
             f"{FOOTING_BY_STOREYS[storeys][0]} × {FOOTING_BY_STOREYS[storeys][0]} m at 1.5 m depth — real sizes "
             "depend on soil and must come from a structural engineer. Upper-floor walls should sit over walls or "
             "beams below.",

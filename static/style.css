@@ -292,7 +292,7 @@ details[open] summary { margin-bottom: 8px; }
 
 .op-type { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); margin: 4px 0; }
 .op-type select, .room-finish select { border: 1px solid var(--line); border-radius: 6px; padding: 6px 4px; background: var(--panel); width: 100%; font: inherit; }
-.room-finish { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.room-finish { display: grid; grid-template-columns: 1fr; gap: 8px; }
 .room-finish label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); min-width: 0; }
 .room-finish .wide { grid-column: 1 / -1; }
 .room-finish .cost { grid-column: 1 / -1; font-size: 12.5px; color: var(--ink); background: var(--soft); border-radius: 6px; padding: 6px 8px; }
@@ -304,3 +304,26 @@ details[open] summary { margin-bottom: 8px; }
 #stairPanel h3 { margin: 0 0 6px; font-size: 13px; }
 
 #secZ, #elevSide { border: 1px solid var(--line); border-radius: 6px; padding: 6px 4px; background: var(--panel); width: 100%; font: inherit; }
+
+.checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
+.checks li { padding: 6px 8px 6px 26px; border-radius: 6px; position: relative; cursor: pointer; line-height: 1.35; }
+.checks li::before { position: absolute; left: 8px; top: 6px; font-weight: 700; }
+.checks li.warn { background: var(--warn-bg); color: var(--warn); }
+.checks li.warn::before { content: '!'; }
+.checks li.info { background: var(--soft); color: var(--ink); }
+.checks li.info::before { content: 'i'; color: var(--muted); }
+.checks li.ok { background: var(--ok-bg); color: var(--ok); cursor: default; }
+.checks li.ok::before { content: '✓'; }
+#checksCount { text-transform: none; letter-spacing: 0; }
+
+/* ── Phone tweaks ──────────────────────────────────── */
+.tabs [role=tab] { white-space: nowrap; }
+@media (max-width: 720px) {
+  .tabs { flex-wrap: wrap; gap: 2px; padding: 6px 8px 0; }
+  .tabs [role=tab] { padding: 6px 10px; font-size: 13px; }
+  .tabs #fitBtn { margin-left: auto; }
+  .floor-pick { order: 10; width: 100%; margin: 2px 0 6px; justify-content: space-between; }
+  .floor-pick label { display: flex; align-items: center; gap: 6px; }
+  .chip { max-width: 100%; }
+  .hub { padding: 10px; }
+}

@@ -81,8 +81,12 @@ function generate(Lm, Wm, Hm) {
   S.nz = clamp(Math.round(Wm / VOXEL_M), 4, MAX_XZ);
   S.ny = clamp(Math.round(Hm / VOXEL_M), 3, MAX_Y);
   const { nx, nz, ny } = S;
+  S.floors = [{ voxels: new Map(), rooms: [], stairs: [] }];
+  S.floor = 0;
+  S.openingSpecs = {};
+  S.sectionZ = null;
+  S.selectedStair = null;
   const v = S.voxels;
-  v.clear();
 
   for (let x = 0; x < nx; x++) for (let z = 0; z < nz; z++) {
     v.set(key(x, 0, z), 'floor');
@@ -100,12 +104,18 @@ function generate(Lm, Wm, Hm) {
   if (nz >= 8) { placeOpening(0, cz, 'window'); placeOpening(nx - 1, cz, 'window'); }
 
   S.rooms = [{ id: uid(), name: 'Living Room', x0: 1, z0: 1, x1: nx - 2, z1: nz - 2, color: ROOM_COLORS[0] }];
-  // Upper floors start as copies of the ground floor; edit each one after.
+  // Upper floors start as copies of the ground floor, with the front door
+  // turned into a window (there is nothing to walk out to up there).
   const count = clamp(parseInt($('storeys').value, 10) || 1, 1, 4);
-  S.floors = [S.floors[S.floor]];
+  for (let f = 1; f < count; f++) {
+    S.floors.push(copyFloor(S.floors[0]));
+    S.floor = f;
+    for (const op of listOpenings().filter((o) => o.type === 'door')) {
+      removeOpening(op);
+      placeOpening(0, 0, 'window', S.openingSize.window, op.dir, op.cells[0]);
+    }
+  }
   S.floor = 0;
-  S.openingSpecs = {};
-  for (let f = 1; f < count; f++) S.floors.push(copyFloor(S.floors[0]));
   S.selectedRoom = null;
   S.cutLevel = totalLevels();
   S.selectedOpening = null;
@@ -425,6 +435,7 @@ function setStoreys(n) {
     const lost = FLOOR_NAMES.slice(n, S.storeys).join(', ');
     if (!confirm(`Remove ${lost}? Their walls, rooms and finishes will be deleted.`)) { syncControls(); return false; }
     pushHistory();
+    for (const st of S.floors[n - 1].stairs || []) stairwell(st, n - 1, false);   // new roof closes over the stairs
     S.floors = S.floors.slice(0, n);
     for (const k of Object.keys(S.openingSpecs)) if (+k.split('|')[0] >= n) delete S.openingSpecs[k];
   } else if (n > S.storeys) {
@@ -536,6 +547,8 @@ const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setClearColor(0xeef0f2);
 view3d.appendChild(renderer.domElement);
+renderer.domElement.setAttribute('role', 'img');
+renderer.domElement.setAttribute('aria-label', '3D model of the design. Drag to orbit, scroll to zoom.');
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 2000);
@@ -633,7 +646,8 @@ function rebuild3d() {
 
 function fitCamera() {
   const h = S.storeys * storeyLevels();
-  const span = Math.max(S.nx, S.nz, h * 1.5);
+  // narrow (portrait) views need the camera further back to fit the width
+  const span = Math.max(S.nx, S.nz, h * 1.5) * Math.max(1, 1.1 / Math.max(camera.aspect, 0.3));
   camera.position.set(span * 0.9, span * 0.85, span * 1.25);
   controls.target.set(0, h * 0.4, 0);
   controls.update();
@@ -879,9 +893,18 @@ function drawPlan(ctx, w, h, opts = {}) {
   openings.forEach((op, i) => {
     const [x0, z0] = op.cells[0], [x1, z1] = op.cells[op.cells.length - 1];
     const cx = (X(x0) + X(x1 + 1)) / 2, cz = (Y(z0) + Y(z1 + 1)) / 2;
-    const out = op.dir[0] ? [0, z0 < S.nz / 2 ? -1 : 1] : [x0 < S.nx / 2 ? -1 : 1, 0];
+    const outer = op.cells.some(([x, z]) => x === 0 || z === 0 || x === S.nx - 1 || z === S.nz - 1);
     ctx.fillStyle = op.type === 'door' ? '#8b5a2b' : '#2b6f99';
-    ctx.fillText(marks[i], cx + out[0] * s * 1.1, cz + out[1] * s * 1.1);
+    if (outer) {
+      // outside the building, next to the opening
+      const out = op.dir[0] ? [0, z0 < S.nz / 2 ? -1 : 1] : [x0 < S.nx / 2 ? -1 : 1, 0];
+      ctx.fillText(marks[i], cx + out[0] * s * 1.1, cz + out[1] * s * 1.1);
+    } else if (marks[i]) {
+      // inside: on the opening itself, on a small tag so it never sits on a room label
+      const tw = ctx.measureText(marks[i]).width + 6 * fs, th = clamp(s * 0.55, 8, 12) * fs + 4 * fs;
+      ctx.save(); ctx.fillStyle = '#ffffff'; ctx.fillRect(cx - tw / 2, cz - th / 2, tw, th); ctx.restore();
+      ctx.fillText(marks[i], cx, cz + 0.5);
+    }
   });
 
   if (opts.opening) {
@@ -951,8 +974,19 @@ function drawDoorSwings(ctx, cells, X, Y, s, fs = 1) {
 
 function drawRoomLabel(ctx, r, X, Y, s, fs = 1) {
   const wC = r.x1 - r.x0 + 1, hC = r.z1 - r.z0 + 1;
-  const cx = X(r.x0) + (wC * s) / 2, cy = Y(r.z0) + (hC * s) / 2;
-  const boxW = wC * s;
+  // Label the part of the room not taken by a staircase, if there is one.
+  let [lx0, lz0, lx1, lz1] = [r.x0, r.z0, r.x1, r.z1];
+  for (const st of S.floors[S.floor].stairs || []) {
+    if (st.x0 < r.x0 || st.x1 > r.x1 || st.z0 < r.z0 || st.z1 > r.z1) continue;
+    const spaces = [
+      [st.x1 + 1, r.z0, r.x1, r.z1], [r.x0, r.z0, st.x0 - 1, r.z1],
+      [r.x0, st.z1 + 1, r.x1, r.z1], [r.x0, r.z0, r.x1, st.z0 - 1],
+    ].filter(([a, b, c, d]) => c >= a && d >= b);
+    const best = spaces.sort((p, q) => (q[2] - q[0] + 1) * (q[3] - q[1] + 1) - (p[2] - p[0] + 1) * (p[3] - p[1] + 1))[0];
+    if (best) [lx0, lz0, lx1, lz1] = best;
+  }
+  const cx = (X(lx0) + X(lx1 + 1)) / 2, cy = (Y(lz0) + Y(lz1 + 1)) / 2;
+  const boxW = (lx1 - lx0 + 1) * s;
   const size = clamp(Math.min(boxW / Math.max(6, r.name.length * 0.62), s * 1.4), 9 * fs, 22 * fs);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -961,7 +995,14 @@ function drawRoomLabel(ctx, r, X, Y, s, fs = 1) {
   ctx.fillText(r.name.toUpperCase(), cx, cy - size * 0.55, boxW - 6);
   ctx.font = `400 ${size * 0.72}px Inter, sans-serif`;
   ctx.fillStyle = '#4a4e55';
-  ctx.fillText(`${m(wC)} × ${m(hC)} m  ·  ${(wC * hC * CELL_AREA).toFixed(1)} m²`, cx, cy + size * 0.6, boxW - 6);
+  const area = `${(wC * hC * CELL_AREA).toFixed(1)} m²`;
+  const full = `${m(wC)} × ${m(hC)} m  ·  ${area}`;
+  // narrow rooms get two short lines instead of one squeezed line
+  if (ctx.measureText(full).width <= boxW - 6) ctx.fillText(full, cx, cy + size * 0.6);
+  else {
+    ctx.fillText(`${m(wC)} × ${m(hC)} m`, cx, cy + size * 0.6, boxW - 6);
+    ctx.fillText(area, cx, cy + size * 1.45, boxW - 6);
+  }
 }
 
 function drawDimensions(ctx, { s, ox, oy }, fs = 1) {
@@ -1219,7 +1260,7 @@ function renderRooms() {
     input.value = r.name;
     input.disabled = !!S.locked;
     input.addEventListener('focus', () => { S.selectedRoom = r.id; markSelected(); renderPlan(); });
-    input.addEventListener('input', () => { r.name = input.value || 'Room'; renderPlan(); save(); scheduleEstimate(); renderRoomFinish(); });
+    input.addEventListener('input', () => { r.name = input.value || 'Room'; renderPlan(); save(); scheduleEstimate(); renderRoomFinish(); renderChecks(); });
     li.querySelector('.del').addEventListener('click', () => {
       if (!editable()) return;
       pushHistory();
@@ -1236,6 +1277,82 @@ function renderRooms() {
 function markSelected() {
   for (const li of $('roomList').children) li.classList.toggle('selected', li.dataset.room === S.selectedRoom);
   renderRoomFinish();
+}
+
+// ── Design checks (guidelines, not approval) ────────────────
+// Minimums follow the National Building Code of India 2016 (Part 3) for
+// residential buildings; local bye-laws can be stricter.
+const NBC_MIN = {
+  living: { area: 9.5, width: 2.4, label: 'habitable room' }, bedroom: { area: 9.5, width: 2.4, label: 'habitable room' },
+  study: { area: 9.5, width: 2.4, label: 'habitable room' }, dining: { area: 9.5, width: 2.4, label: 'habitable room' },
+  kitchen: { area: 5.0, width: 1.8, label: 'kitchen' }, bathroom: { area: 1.8, width: 1.2, label: 'bathroom' },
+};
+const HABITABLE = new Set(['living', 'bedroom', 'study', 'dining', 'kitchen']);
+
+function designChecks() {
+  const out = [];
+  const add = (level, text, floor = null, roomId = null) => out.push({ level, text, floor, roomId });
+  const keep = S.floor;
+  S.floors.forEach((fl, f) => {
+    S.floor = f;
+    const where = S.storeys > 1 ? `${FLOOR_NAMES[f]}: ` : '';
+    if (!fl.voxels.size) { add('warn', `${where}floor is empty.`, f); return; }
+    const openings = listOpenings();
+    const near = (r, op) => op.cells.some(([x, z]) => x >= r.x0 - 1 && x <= r.x1 + 1 && z >= r.z0 - 1 && z <= r.z1 + 1);
+    for (const r of fl.rooms) {
+      const type = roomTypeOf(r);
+      const w = (r.x1 - r.x0 + 1) * VOXEL_M, d = (r.z1 - r.z0 + 1) * VOXEL_M, area = w * d;
+      const inside = (st) => st.x0 <= r.x1 && st.x1 >= r.x0 && st.z0 <= r.z1 && st.z1 >= r.z0;
+      const byStairs = (fl.stairs || []).some(inside) || (f > 0 && (S.floors[f - 1].stairs || []).some(inside));
+      if (!byStairs && !openings.some((op) => op.type === 'door' && near(r, op)) && !['balcony', 'parking'].includes(type)) {
+        add('warn', `${where}${r.name} has no door.`, f, r.id);
+      }
+      const min = NBC_MIN[type];
+      if (min && (area < min.area || Math.min(w, d) < min.width)) {
+        add('warn', `${where}${r.name} is ${area.toFixed(1)} m², ${m(Math.round(Math.min(w, d) / VOXEL_M))} m wide — NBC minimum for a ${min.label} is ${min.area} m² and ${min.width} m wide.`, f, r.id);
+      }
+      if (HABITABLE.has(type)) {
+        const glass = openings.filter((op) => op.type === 'window' && near(r, op))
+          .reduce((a, op) => a + op.size.w * op.size.h * CELL_AREA, 0);
+        if (glass < area / 10) add('warn', `${where}${r.name} has ${glass.toFixed(1)} m² of windows; at least ${(area / 10).toFixed(1)} m² (1/10 of the floor) is needed for light and air.`, f, r.id);
+      } else if (type === 'bathroom' && !openings.some((op) => op.type === 'window' && near(r, op))) {
+        add('info', `${where}${r.name} has no window — plan a ventilator or exhaust duct.`, f, r.id);
+      }
+    }
+    if (f > 0) {
+      const below = planCells(S.floors[f - 1].voxels);
+      let unsupported = 0;
+      for (const [ck, t] of planCells(fl.voxels)) {
+        if (t === 'floor') continue;
+        const b = below.get(ck);
+        if (!b || b === 'floor') unsupported++;
+      }
+      if (unsupported) add('info', `${where}${m(unsupported)} m of wall is not above a wall below — it needs a beam; check with your structural engineer.`, f);
+    }
+  });
+  S.floor = keep;
+  if (S.storeys > 1 && !S.floors.some((fl) => (fl.stairs || []).length)) add('warn', 'No staircase drawn — use the Stairs tool on the ground floor.', 0);
+  if (!S.floors.some((fl) => fl.rooms.length)) add('info', 'Mark rooms on the plan to get room checks and a finish schedule.', 0);
+  return out;
+}
+
+function renderChecks() {
+  const list = designChecks();
+  const warn = list.filter((c) => c.level === 'warn').length;
+  $('checksCount').textContent = list.length ? `· ${warn} to fix${list.length - warn ? `, ${list.length - warn} note${list.length - warn > 1 ? 's' : ''}` : ''}` : '· all clear';
+  $('checksList').innerHTML = list.length
+    ? list.map((c, i) => `<li class="${c.level}" data-i="${i}">${esc(c.text)}</li>`).join('')
+    : '<li class="ok">No problems found in rooms, doors, windows and stairs.</li>';
+  $('checksList').onclick = (e) => {
+    const li = e.target.closest('li[data-i]');
+    if (!li) return;
+    const c = list[+li.dataset.i];
+    if (S.view !== '2d') setView('2d');
+    if (S.drawMode !== 'plan') { S.drawMode = 'plan'; renderDrawingControls(); updateToolSections(); }
+    if (c.floor != null && c.floor !== S.floor) setFloor(c.floor);
+    if (c.roomId) { S.selectedRoom = c.roomId; renderRooms(); }
+    renderPlan();
+  };
 }
 
 // ── Room finishes (per room, overriding the room type's defaults) ──
@@ -1761,45 +1878,35 @@ function addPlanPage(doc, { first = false } = {}) {
     return [i + 1, t(r.name), `${m(w)} x ${m(h)}`, (w * h * CELL_AREA).toFixed(2), (w * h * CELL_AREA * 10.7639).toFixed(0)];
   });
   const total = S.rooms.reduce((a, r) => a + (r.x1 - r.x0 + 1) * (r.z1 - r.z0 + 1) * CELL_AREA, 0);
+  const sched = (S.estimate?.schedule || []).filter((o) => o.per_floor[S.floor] > 0);
+  // Keep both tables on this sheet: smaller type when a floor has many rows.
+  const rows = rooms.length + sched.length;
+  const fsz = rows > 16 ? 6.5 : rows > 11 ? 7.5 : 8.5, pad = rows > 11 ? 1.1 : 1.5;
+  const keepOnSheet = { margin: { left, right: 14, bottom: 12 + strip + 10 }, pageBreak: 'avoid', rowPageBreak: 'avoid' };
   doc.setFont('helvetica', 'bold'); doc.setFontSize(11);
   doc.text('Room schedule', left, top + 4);
   doc.autoTable({
-    startY: top + 7, margin: { left, right: 14 },
-    head: [['#', 'Room', 'Size (m)', 'Area (m2)', 'sq ft']],
+    ...keepOnSheet, startY: top + 7,
+    head: [['#', 'Room', 'Size (m)', 'm2', 'sq ft']],
     body: rooms.length ? rooms : [['', 'No rooms marked', '', '', '']],
-    foot: rooms.length ? [['', 'Total room area', '', total.toFixed(2), (total * 10.7639).toFixed(0)]] : undefined,
-    theme: 'grid', styles: { fontSize: 8.5, cellPadding: 1.6 },
+    foot: rooms.length ? [['', 'Total', '', total.toFixed(2), (total * 10.7639).toFixed(0)]] : undefined,
+    theme: 'grid', styles: { fontSize: fsz, cellPadding: pad },
     headStyles: { fillColor: [31, 35, 40] }, footStyles: { fillColor: [244, 242, 238], textColor: 20 },
-    columnStyles: { 0: { cellWidth: 7 }, 3: { halign: 'right' }, 4: { halign: 'right' } },
+    columnStyles: { 0: { cellWidth: 6 }, 2: { cellWidth: 17 }, 3: { halign: 'right', cellWidth: 12 }, 4: { halign: 'right', cellWidth: 11 } },
   });
 
-  const sched = (S.estimate?.schedule || []).filter((o) => o.per_floor[S.floor] > 0);
-  let y = doc.lastAutoTable.finalY + 7;
+  let y = doc.lastAutoTable.finalY + 6;
   if (sched.length) {
     doc.setFont('helvetica', 'bold'); doc.setFontSize(11);
     doc.text('Door & window schedule', left, y);
     doc.autoTable({
-      startY: y + 3, margin: { left, right: 14 },
+      ...keepOnSheet, startY: y + 3,
       head: [['Mark', 'Type', 'W x H (m)', 'Sill', 'Nos']],
       body: sched.map((o) => [o.mark, t(o.spec_label), `${o.width_m} x ${o.height_m}`, o.type === 'door' ? '-' : o.sill_m, o.per_floor[S.floor]]),
-      theme: 'grid', styles: { fontSize: 8.5, cellPadding: 1.6 }, headStyles: { fillColor: [31, 35, 40] },
-      columnStyles: { 3: { halign: 'right' } },
+      theme: 'grid', styles: { fontSize: fsz, cellPadding: pad }, headStyles: { fillColor: [31, 35, 40] },
+      columnStyles: { 0: { cellWidth: 11 }, 2: { cellWidth: 15 }, 3: { halign: 'right', cellWidth: 9 }, 4: { halign: 'right', cellWidth: 9 } },
     });
-    y = doc.lastAutoTable.finalY + 7;
   }
-
-  doc.setFont('helvetica', 'bold'); doc.setFontSize(11);
-  doc.text('Building', left, y);
-  doc.autoTable({
-    startY: y + 3, margin: { left, right: 14 }, theme: 'plain', styles: { fontSize: 8.5, cellPadding: 1.2 },
-    body: [
-      ['Footprint', `${m(S.nx)} x ${m(S.nz)} m`],
-      ['Floors', `${storeyName(S.storeys)} (${S.storeys} floor${S.storeys > 1 ? 's' : ''})`],
-      ['Built-up area', S.estimate ? `${S.estimate.summary.built_up_m2} m2 (${inr0.format(S.estimate.summary.built_up_sqft)} sq ft) total` : '-'],
-      ['Wall height', `${m(S.ny)} m per floor`],
-    ],
-    columnStyles: { 0: { textColor: 110 } },
-  });
 
   // Colour key: below the tables, but never over the title block.
   y = Math.min(doc.lastAutoTable.finalY + 6, H - 12 - strip - 4);
@@ -2088,6 +2195,7 @@ function applyProject(d) {
     ? Object.fromEntries(Object.entries(d.rates).filter(([k, v]) => validRate(k, v))) : {};
   S.internalWall = d.internalWall === 0.23 ? 0.23 : 0.115;
   S.edge = ['parapet', 'ms', 'ss', 'glass'].includes(d.edge) ? d.edge : 'parapet';
+  S.sectionZ = null;
   S.selectedStair = null;
   if (d.openingSize?.door && d.openingSize?.window) {
     S.openingSize = { door: fitSize('door', d.openingSize.door), window: fitSize('window', d.openingSize.window) };
@@ -2118,7 +2226,9 @@ function worldCells() {
     for (const [k, t] of fl.voxels) {
       const [x, y, z] = parse(k);
       if (f > 0 && y === 0 && below.has(key(x, S.ny + 1, z))) continue;
-      out.push([x, y + f * L, z, t === 'floor' || t === 'roof' ? 'slab' : t]);
+      // open roof / terrace: a roof slab with no floor of the next storey on it
+      const open = t === 'roof' && !(f + 1 < S.storeys && S.floors[f + 1].voxels.has(key(x, 0, z)));
+      out.push([x, y + f * L, z, t === 'floor' || t === 'roof' ? 'slab' : t, open]);
     }
   });
   return out;
@@ -2152,18 +2262,19 @@ function drawElevation(ctx, w, h, view, opts = {}) {
   };
   const grid = new Map();
   let maxV = 0, maxD = 1;
-  for (const [x, v, z, t] of worldCells()) {
+  for (const [x, v, z, t, open] of worldCells()) {
     let u, d;
     if (sec) { if (z > zc) continue; u = x; d = zc - z; } else [u, d] = proj[view.side](x, z);
     const k = u * 4096 + v, cur = grid.get(k);
-    if (!cur || d < cur.d) grid.set(k, { d, t });
+    if (!cur || d < cur.d) grid.set(k, { d, t, open });
     maxV = Math.max(maxV, v); maxD = Math.max(maxD, d);
   }
   const parapetH = Math.round(0.9 / VOXEL_M);
   const V = maxV + 1 + parapetH;
-  const margin = (opts.print ? Math.min(w, h) * 0.12 : 70);
-  const s = Math.max(2, Math.min((w - margin * 2) / (U + 2), (h - margin * 2) / (V + 1)));
-  const ox = (w - U * s) / 2, baseY = (h + V * s) / 2 - s * 0.2;
+  const margin = (opts.print ? Math.min(w, h) * 0.08 : 40);
+  const labelW = 130 * fs, dimW = 50 * fs;               // level labels right, height dimension left
+  const s = Math.max(2, Math.min((w - margin * 2 - labelW - dimW) / U, (h - margin * 2 - 60 * fs) / (V + 1)));
+  const ox = margin + dimW + (w - margin * 2 - labelW - dimW - U * s) / 2, baseY = (h + V * s) / 2 - 10 * fs;
   const X = (u) => ox + u * s, Y = (v) => baseY - v * s;    // Y(v) = bottom edge of level v
 
   ctx.save();
@@ -2200,7 +2311,7 @@ function drawElevation(ctx, w, h, view, opts = {}) {
   // parapet or railing wherever a roof or terrace slab has nothing on it in front
   const edges = [];
   for (const [k, c] of grid) {
-    if (c.t !== 'slab') continue;
+    if (c.t !== 'slab' || !c.open) continue;
     const u = Math.floor(k / 4096), v = k % 4096, above = at(u, v + 1);
     if (!above || above.d > c.d) edges.push([u, v, c.d]);
   }
@@ -2303,8 +2414,10 @@ function drawSectionMarker(ctx, X, Y, s, fs) {
   const z = sectionZ(), y = Y(z) + s / 2;
   ctx.save();
   ctx.strokeStyle = '#c8572c'; ctx.lineWidth = 1.4 * fs; ctx.setLineDash([10 * fs, 4 * fs, 2 * fs, 4 * fs]);
-  ctx.beginPath(); ctx.moveTo(X(-1), y); ctx.lineTo(X(S.nx + 1), y); ctx.stroke(); ctx.setLineDash([]);
-  for (const x of [X(-1.6), X(S.nx + 1.6)]) {
+  // markers sit outside the window marks and the side dimension line
+  const left = X(0) - 50 * fs, right = X(S.nx) + 34 * fs;
+  ctx.beginPath(); ctx.moveTo(left + 8 * fs, y); ctx.lineTo(right - 8 * fs, y); ctx.stroke(); ctx.setLineDash([]);
+  for (const x of [left, right]) {
     ctx.fillStyle = '#c8572c';
     ctx.beginPath(); ctx.arc(x, y, 8 * fs, 0, Math.PI * 2); ctx.fill();
     ctx.beginPath(); ctx.moveTo(x - 6 * fs, y - 9 * fs); ctx.lineTo(x, y - 17 * fs); ctx.lineTo(x + 6 * fs, y - 9 * fs); ctx.fill();
@@ -2336,6 +2449,7 @@ function onModelChanged({ refit = false } = {}) {
   renderPlan();
   renderRooms();
   renderCounts();
+  renderChecks();
   scheduleEstimate();
   $('undoBtn').disabled = !S.history.length;
   $('gridNote').textContent = `${S.nx} × ${S.nz} blocks, ${S.ny} wall levels${S.storeys > 1 ? ` × ${S.storeys} floors` : ''} · 1 block = ${VOXEL_M} m`;
@@ -2521,6 +2635,11 @@ function initUI() {
     const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName);
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !typing) { e.preventDefault(); undo(); return; }
     if (typing || e.metaKey || e.ctrlKey) return;
+    if (e.key === 'Escape') {
+      planDrag = null; S.selectedRoom = null; S.selectedOpening = null; S.selectedStair = null;
+      renderRooms(); renderOpeningPanel(); renderStairPanel(); renderPlan(); setHud('');
+      return;
+    }
     const i = Number(e.key);
     if (i >= 1 && i <= 5) setType(TYPES[i - 1]);
     if ((e.key === 'Delete' || e.key === 'Backspace') && S.selectedOpening && S.view === '2d'

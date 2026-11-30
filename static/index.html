@@ -182,7 +182,7 @@
       <div class="lockbar" id="lockBanner" hidden></div>
       <div class="viewport" id="viewport">
         <div id="view3d" class="view"></div>
-        <div id="view2d" class="view" hidden><canvas id="planCanvas"></canvas></div>
+        <div id="view2d" class="view" hidden><canvas id="planCanvas" role="img" aria-label="2D drawing of the design: floor plan, elevation or section"></canvas></div>
         <div id="viewHub" class="view hub-view" hidden></div>
         <div class="hud" id="hud"></div>
       </div>
@@ -213,6 +213,12 @@
         <div id="benchmark" class="benchmark"></div>
         <div id="optimizer"></div>
         <p class="error" id="estimateError" hidden></p>
+      </section>
+
+      <section>
+        <h2>Design checks <span class="muted" id="checksCount"></span></h2>
+        <ul id="checksList" class="checks"></ul>
+        <p class="note">Guidelines from the National Building Code 2016; local bye-laws may differ. Click a check to find it.</p>
       </section>
 
       <section>
