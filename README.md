@@ -22,6 +22,14 @@ Web-based 3D construction planning and material cost estimation.
    balcony edges are found automatically.
    **Elevations & section**: switch the 2D view to Elevation (front, back, left, right) or Section A–A (through
    the stairs by default), drawn from the model with floor levels and heights; the section line is marked on plans.
+   **Shapes**: circles, ovals, regular polygons (triangle to dodecagon — hexagon, octagon…) and semicircular
+   bays, placed by centre with a radius or width/depth and rotation, as a *room with walls*, *walls only*, a *cut*
+   (courtyards, curved setbacks) or a *slab* (curved balconies). Walls follow the 0.3 m grid; shaped rooms keep
+   their true outline for areas, finishes and drawings. The site grows automatically if a shape goes past its edge.
+   **Roof forms**: dome (round, polygonal or elliptical), cone, spire / pyramid, gable, hip, shed and barrel vault,
+   with a rise in metres and a covering (RCC + waterproofing, clay tiles on RCC, or metal sheet). They render as
+   smooth surfaces in 3D, show ridge/hip lines on plans and true profiles on elevations and sections, and are
+   priced from their curved surface area, including gable / end walls (`geometry.py`).
 7. **Room finish schedule** — every room gets finishes from its type (bathrooms: anti-skid floor and 2.1 m wall
    tiles; kitchens: counter wall tiles; pooja: marble; parking: IPS…). Change flooring (vitrified, ceramic,
    anti-skid, marble, granite, Kota, IPS), skirting, wall-tile height, paint (distemper, emulsion, premium) and
@@ -91,6 +99,7 @@ GitHub Actions runs the same tests on every push and pull request (`.github/work
 | --- | --- |
 | `app.py` | Flask server: serves the frontend and the JSON API |
 | `projects_store.py` | Team workspace: projects, revisions, team, comments, workflow, activity (SQLite) |
+| `geometry.py` | Shapes (circle, ellipse, polygon, semicircle) and roof forms (dome, cone, spire, gable, hip, shed, vault): containment, areas, perimeters, roof heights and surface areas |
 | `estimator.py` | Detailed geometry-based quantities, rates, cost and budget suggestions (used by the editor) |
 | `calculator.py` | Original per-block recipes (kept for the older endpoints) |
 | `bill_generator.py` | Adds 10% wastage and builds the bill |

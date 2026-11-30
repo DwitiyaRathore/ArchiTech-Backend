@@ -26,6 +26,8 @@ import math
 from collections import defaultdict
 
 from regional_prices import STATE_MULTIPLIERS
+from geometry import (ROOF_FORMS, ROOF_COVERS, shape_error, shape_cells, shape_perimeter,
+                      roof_error, roof_measure)
 
 # ── Geometry and design assumptions ─────────────────────────
 BLOCK = 0.3                      # metres per block
@@ -51,6 +53,7 @@ MAX_STOREYS = 4
 FOOTING_BY_STOREYS = {1: (1.2, 0.35), 2: (1.5, 0.40), 3: (1.8, 0.45), 4: (2.1, 0.50)}  # side, avg depth
 COLUMN_BY_STOREYS = {1: (0.23, 0.30), 2: (0.23, 0.30), 3: (0.23, 0.45), 4: (0.30, 0.45)}
 STAIRCASE_M3_PER_FLOOR = 2.2    # used when stairs are not drawn
+ROOF_SHELL_THICKNESS = 0.12      # RCC dome / vault / sloped slab
 STAIR_M3_PER_M2 = 0.40           # waist slab + steps of a dog-legged stair, per m² of stair plan
 STAIR_FINISH_FACTOR = 1.25       # tread + riser finish area per m² of stair plan
 EDGES = {"parapet": ("Brick parapet 115 mm, 0.9 m", None),
@@ -121,6 +124,8 @@ DEFAULT_RATES = {
     "window_upvc":   {"label": "uPVC window",                  "unit": "m²",    "rate": 7500,  "group": "openings"},
     "window_wood":   {"label": "Wooden window with glass",     "unit": "m²",    "rate": 9000,  "group": "openings"},
     "grill":         {"label": "MS window grill",              "unit": "m²",    "rate": 3200,  "group": "openings"},
+    "roof_tiles":    {"label": "Clay roof tiles (Mangalore), laid", "unit": "m²", "rate": 900,  "group": "roofing"},
+    "metal_roofing": {"label": "Metal roof sheet on steel frame", "unit": "m²",   "rate": 1300,  "group": "roofing"},
     "railing_ms":    {"label": "MS railing (painted)",         "unit": "rm",    "rate": 2200,  "group": "openings"},
     "railing_ss":    {"label": "Stainless steel railing",      "unit": "rm",    "rate": 4800,  "group": "openings"},
     "railing_glass": {"label": "Glass railing with SS posts",  "unit": "rm",    "rate": 9500,  "group": "openings"},
@@ -166,7 +171,7 @@ UNITS = {
     "railing_ms": _RUN, "railing_ss": _RUN, "railing_glass": _RUN,
     "contractor": [("%", 1)], "contingency": [("%", 1)],
 }
-for _k in ("tiles", "tiles_ceramic", "tiles_antiskid", "marble", "granite", "kota", "ips_flooring", "wall_tiles",
+for _k in ("roof_tiles", "metal_roofing", "tiles", "tiles_ceramic", "tiles_antiskid", "marble", "granite", "kota", "ips_flooring", "wall_tiles",
            "ceiling_pop", "ceiling_gypsum", "waterproofing", "door", "door_main", "door_pvc", "window",
            "window_upvc", "window_wood", "grill", "electrical", "plumbing"):
     UNITS[_k] = _AREA
@@ -269,6 +274,8 @@ def finish_catalogue():
         "doors": {k: v[0] for k, v in DOOR_SPECS.items()},
         "windows": {k: v[0] for k, v in WINDOW_SPECS.items()},
         "edges": {k: v[0] for k, v in EDGES.items()},
+        "roof_forms": {k: {"label": v[0], "footprints": list(v[1])} for k, v in ROOF_FORMS.items()},
+        "roof_covers": ROOF_COVERS,
     }
 
 
@@ -317,6 +324,8 @@ def _room_error(r):
     if any(k in r for k in ("x0", "z0", "x1", "z1")):
         if not all(isinstance(r.get(k), int) and not isinstance(r.get(k), bool) for k in ("x0", "z0", "x1", "z1")):
             return "Room corners x0, z0, x1, z1 must be whole numbers."
+    if r.get("shape") is not None and shape_error(r["shape"]):
+        return f"Room '{r.get('name', '')}': {shape_error(r['shape'])}"
     if r.get("type") is not None and r["type"] not in ROOM_TYPES:
         return f"Unknown room type '{r['type']}'."
     f = r.get("finish") or {}
@@ -350,6 +359,13 @@ def validate_detailed_request(voxels, rates, options=None, floors=None, opening_
                     isinstance(st, dict) and all(isinstance(st.get(k), int) and not isinstance(st.get(k), bool)
                                                  for k in ("x0", "z0", "x1", "z1")) for st in stairs):
                 return "Stairs must be rectangles with whole-number corners x0, z0, x1, z1."
+            roofs = f.get("roofs", [])
+            if not isinstance(roofs, list):
+                return "'roofs' must be a list."
+            for rf in roofs:
+                err = roof_error(rf)
+                if err:
+                    return err
             rooms = f.get("rooms", [])
             if not isinstance(rooms, list):
                 return "'rooms' must be a list."
@@ -633,6 +649,40 @@ def take_off(floors, internal_wall=0.115, opening_specs=None, edge="parapet"):
                     if n not in g["footprint"]:
                         balcony_len += BLOCK
     work("Slabs & staircase", 2, "Waterproofing on roof and open terraces", exposed, "m²", {"waterproofing": exposed})
+
+    # Domes, vaults and pitched roofs, measured from their true surface.
+    roof_forms = [(i, rf) for i, f in enumerate(floors) for rf in (f.get("roofs") or [])]
+    for i, rf in roof_forms:
+        surface, plan, ends = roof_measure(rf)
+        label = ROOF_FORMS[rf["form"]][0]
+        where = f" over the {FLOOR_NAMES[i].lower()}" if N > 1 else ""
+        cover = rf.get("cover", "rcc")
+        if cover in ("rcc", "tiles"):
+            vol = surface * ROOF_SHELL_THICKNESS
+            m = mix(vol, "M20"); m["steel"] = vol * STEEL_KG_PER_M3["slab"]
+            work("Slabs & staircase", 2, f"{label}{where}: RCC shell {int(ROOF_SHELL_THICKNESS * 1000)} mm, "
+                 f"{surface:.1f} m² surface", vol, "m³", m)
+            work("Slabs & staircase", 2, f"{label}{where}: waterproofing", surface, "m²", {"waterproofing": surface})
+            if cover == "tiles":
+                work("Slabs & staircase", 2, f"{label}{where}: clay roof tiles", surface, "m²",
+                     supply={"roof_tiles": surface})
+            under = mix(surface * CEILING_PLASTER, "CM 1:3")
+            under["paint_int"] = surface * PAINT_INT_L_PER_M2
+            work("Painting", 5, f"{label}{where}: underside plaster and paint", surface, "m²", under)
+        else:
+            work("Slabs & staircase", 2, f"{label}{where}: metal roofing on steel frame", surface, "m²",
+                 supply={"metal_roofing": surface})
+        if ends > 0.05:
+            vol = ends * EXTERNAL_WALL
+            m = mix(vol * MORTAR_PER_M3_BRICKWORK, "CM 1:6"); m["bricks"] = vol * BRICKS_PER_M3
+            add(m, mix(ends * EXTERNAL_PLASTER, "CM 1:4"))
+            add(m, mix(ends * INTERNAL_PLASTER, "CM 1:6"))
+            m["paint_ext"] = ends * PAINT_EXT_L_PER_M2
+            work("Masonry", 1, f"{label}{where}: gable / end walls 230 mm, plastered both sides", ends, "m²", m)
+    if roof_forms:
+        assumed.append(f"{len(roof_forms)} roof form{'s' if len(roof_forms) > 1 else ''} (domes, vaults, pitched "
+                       f"roofs) measured from their curved surface; RCC shells {int(ROOF_SHELL_THICKNESS * 1000)} mm "
+                       "thick — domes and vaults over 6 m span need a structural design.")
     edge_len = parapet_len + balcony_len
     if edge != "parapet":
         label, rate_key = EDGES[edge]
@@ -695,9 +745,13 @@ def take_off(floors, internal_wall=0.115, opening_specs=None, edge="parapet"):
             if r not in has_rect:
                 continue
             x0, x1 = sorted((r["x0"], r["x1"])); z0, z1 = sorted((r["z0"], r["z1"]))
-            cells = {(x, z) for x in range(x0, x1 + 1) for z in range(z0, z1 + 1)} & g["interior_floor_cells"]
+            if r.get("shape"):          # round, oval, polygonal or bay rooms: their true outline
+                cells = shape_cells(r["shape"]) & g["interior_floor_cells"]
+                perim = shape_perimeter(r["shape"])
+            else:
+                cells = {(x, z) for x in range(x0, x1 + 1) for z in range(z0, z1 + 1)} & g["interior_floor_cells"]
+                perim = 2 * ((x1 - x0 + 1) + (z1 - z0 + 1)) * BLOCK
             carpet = len(cells) * FACE
-            perim = 2 * ((x1 - x0 + 1) + (z1 - z0 + 1)) * BLOCK
             wall = perim * g["wall_height"]
             dado = perim * min(fin["dado"], g["wall_height"]) * t.get("dado_cover", 1.0)
             skirt = perim * SKIRTING_HEIGHT if fin["skirting"] and FLOOR_FINISHES[fin["floor"]][2] and fin["dado"] == 0 else 0

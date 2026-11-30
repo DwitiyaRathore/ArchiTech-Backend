@@ -123,6 +123,34 @@ class FloorsAndFinishesTests(unittest.TestCase):
         rail = next(i for sec in e["sections"] for i in sec["items"] if i["description"].startswith("MS railing"))
         self.assertGreater(rail["qty"], 9)     # front edge 9 m plus the two ends
 
+    def test_round_room_and_dome(self):
+        from geometry import shape_area
+        circle = {"kind": "ellipse", "cx": 15, "cz": 12.5, "rx": 8, "rz": 8}
+        rooms = [{"name": "Round hall", "x0": 7, "z0": 4, "x1": 22, "z1": 20, "shape": circle}]
+        e = estimate_detailed(floors=[floor_model(box_model(), rooms)])
+        hall = e["finish_schedule"][0]
+        self.assertAlmostEqual(hall["area_m2"], shape_area(circle), delta=0.6)   # grid cells vs true circle
+        dome = {"form": "dome", "rise": 2.4, "cover": "rcc", "shape": circle}
+        with_dome = estimate_detailed(floors=[{**floor_model(box_model(), rooms), "roofs": [dome]}])
+        self.assertGreater(with_dome["summary"]["total"], e["summary"]["total"])
+        items = [i["description"] for sec in with_dome["sections"] for i in sec["items"]]
+        self.assertTrue(any(d.startswith("Dome: RCC shell") for d in items))
+
+    def test_gable_roof_has_end_walls_and_tiles(self):
+        gable = {"form": "gable", "rise": 1.5, "cover": "tiles", "axis": "x",
+                 "shape": {"kind": "rect", "x0": 0, "z0": 0, "x1": 29, "z1": 24}}
+        e = estimate_detailed(floors=[{**floor_model(box_model(), ROOMS), "roofs": [gable]}])
+        items = {i["description"]: i for sec in e["sections"] for i in sec["items"]}
+        ends = next(v for k, v in items.items() if "gable / end walls" in k)
+        self.assertAlmostEqual(ends["qty"], 2 * (7.5 * 1.5 / 2), delta=0.1)       # two triangles 7.5 m × 1.5 m
+        self.assertTrue(any("clay roof tiles" in k for k in items))
+
+    def test_bad_roof_is_rejected(self):
+        c = app.test_client()
+        bad = {"form": "gable", "rise": 1, "shape": {"kind": "polygon", "cx": 5, "cz": 5, "r": 4, "sides": 8}}
+        r = c.post("/estimate/detailed", json={"floors": [{"voxels": voxels(box_model()), "roofs": [bad]}]})
+        self.assertEqual(r.status_code, 400)
+
     def test_bad_finish_is_rejected(self):
         c = app.test_client()
         bad = [dict(ROOMS[0], finish={"floor": "gold"})]

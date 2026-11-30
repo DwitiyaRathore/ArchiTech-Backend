@@ -40,6 +40,10 @@ const S = {
   // (y = 0 floor slab, walls from y = 1, ceiling/roof at ny + 1).
   floors: [{ voxels: new Map(), rooms: [], stairs: [] }],   // rooms: {id, name, x0, z0, x1, z1, color, type?, finish?}
   selectedStair: null,
+  selectedRoof: null,
+  hoverPt: null,                    // pointer position on the plan, in blocks (for shape previews)
+  shapeOpts: { kind: 'circle', r: 2.4, w: 4.8, d: 3.6, sides: 8, rot: 0, action: 'room', thick: 1 },
+  roofOpts: { form: 'dome', foot: 'ellipse', r: 2.4, sides: 8, rise: 2.4, riseAuto: true, cover: 'rcc', axis: 'x', axisAuto: true, replace: true },
   drawMode: 'plan',                 // 2D view: plan | elevation | section
   elevSide: 'front',
   sectionZ: null,                   // plan row of section A–A (null = automatic)
@@ -374,12 +378,470 @@ function rebuildStairs3d() {
   });
 }
 
+// ============================================================
+// SHAPES & ROOF FORMS (same formulas as geometry.py)
+// Coordinates in blocks; cell (x, z) has its centre at x + 0.5.
+// ============================================================
+function shapeT(sh, px, pz) {
+  if (sh.kind === 'rect') {
+    const [x0, x1] = [Math.min(sh.x0, sh.x1), Math.max(sh.x0, sh.x1)], [z0, z1] = [Math.min(sh.z0, sh.z1), Math.max(sh.z0, sh.z1)];
+    const a = (x1 - x0 + 1) / 2, b = (z1 - z0 + 1) / 2;
+    return Math.max(Math.abs(px - x0 - a) / a, Math.abs(pz - z0 - b) / b);
+  }
+  const dx = px - sh.cx, dz = pz - sh.cz;
+  if (sh.kind === 'ellipse') return Math.hypot(dx / sh.rx, dz / sh.rz);
+  const rot = ((sh.rot || 0) * Math.PI) / 180;
+  if (sh.kind === 'semicircle') {
+    if (dx * Math.cos(rot) + dz * Math.sin(rot) < 0) return Infinity;
+    return Math.hypot(dx, dz) / sh.r;
+  }
+  const n = sh.sides, ap = sh.r * Math.cos(Math.PI / n);
+  let best = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const th = rot + ((2 * i + 1) * Math.PI) / n;
+    best = Math.max(best, dx * Math.cos(th) + dz * Math.sin(th));
+  }
+  return best / ap;
+}
+const shapeContains = (sh, px, pz) => shapeT(sh, px, pz) <= 1;
+function shapeBounds(sh) {
+  if (sh.kind === 'rect') return [Math.min(sh.x0, sh.x1), Math.min(sh.z0, sh.z1), Math.max(sh.x0, sh.x1), Math.max(sh.z0, sh.z1)];
+  const rx = sh.rx ?? sh.r, rz = sh.rz ?? sh.r;
+  return [Math.floor(sh.cx - rx), Math.floor(sh.cz - rz), Math.ceil(sh.cx + rx) - 1, Math.ceil(sh.cz + rz) - 1];
+}
+function shapeCells(sh) {
+  const [x0, z0, x1, z1] = shapeBounds(sh), out = [];
+  for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) if (shapeContains(sh, x + 0.5, z + 0.5)) out.push([x, z]);
+  return out;
+}
+function shapeArea(sh) {      // m²
+  const k = sh.kind, a = CELL_AREA;
+  if (k === 'rect') { const [x0, z0, x1, z1] = shapeBounds(sh); return (x1 - x0 + 1) * (z1 - z0 + 1) * a; }
+  if (k === 'ellipse') return Math.PI * sh.rx * sh.rz * a;
+  if (k === 'semicircle') return (Math.PI * sh.r * sh.r) / 2 * a;
+  return 0.5 * sh.sides * sh.r * sh.r * Math.sin((2 * Math.PI) / sh.sides) * a;
+}
+// The same shape grown or shrunk by `d` blocks (for wall rings).
+function shapeOffset(sh, d) {
+  if (sh.kind === 'ellipse') return { ...sh, rx: Math.max(0.5, sh.rx + d), rz: Math.max(0.5, sh.rz + d) };
+  if (sh.kind === 'rect') return { ...sh, x0: sh.x0 - d, z0: sh.z0 - d, x1: sh.x1 + d, z1: sh.z1 + d };
+  return { ...sh, r: Math.max(0.5, sh.r + d / (sh.kind === 'polygon' ? Math.cos(Math.PI / sh.sides) : 1)) };
+}
+function shapeLabel(sh) {
+  if (sh.kind === 'ellipse') return Math.abs(sh.rx - sh.rz) < 0.01 ? `⌀ ${(sh.rx * 2 * VOXEL_M).toFixed(1)} m` : `${(sh.rx * 2 * VOXEL_M).toFixed(1)} × ${(sh.rz * 2 * VOXEL_M).toFixed(1)} m oval`;
+  if (sh.kind === 'semicircle') return `bay R ${(sh.r * VOXEL_M).toFixed(1)} m`;
+  if (sh.kind === 'polygon') return `${POLY_NAMES[sh.sides] || sh.sides + '-sided'} R ${(sh.r * VOXEL_M).toFixed(1)} m`;
+  const [x0, z0, x1, z1] = shapeBounds(sh); return `${m(x1 - x0 + 1)} × ${m(z1 - z0 + 1)} m`;
+}
+const POLY_NAMES = { 3: 'triangle', 4: 'square', 5: 'pentagon', 6: 'hexagon', 7: 'heptagon', 8: 'octagon', 9: 'nonagon', 10: 'decagon', 12: 'dodecagon' };
+function shapePath(ctx, sh, X, Y, s) {
+  ctx.beginPath();
+  if (sh.kind === 'rect') { const [x0, z0, x1, z1] = shapeBounds(sh); ctx.rect(X(x0), Y(z0), (x1 - x0 + 1) * s, (z1 - z0 + 1) * s); return; }
+  const cx = X(sh.cx), cy = Y(sh.cz), rot = ((sh.rot || 0) * Math.PI) / 180;
+  if (sh.kind === 'ellipse') { ctx.ellipse(cx, cy, sh.rx * s, sh.rz * s, 0, 0, Math.PI * 2); return; }
+  if (sh.kind === 'semicircle') { ctx.arc(cx, cy, sh.r * s, rot - Math.PI / 2, rot + Math.PI / 2); ctx.closePath(); return; }
+  for (let i = 0; i <= sh.sides; i++) {
+    const a = rot + (2 * Math.PI * i) / sh.sides;
+    ctx[i ? 'lineTo' : 'moveTo'](cx + Math.cos(a) * sh.r * s, cy + Math.sin(a) * sh.r * s);
+  }
+  ctx.closePath();
+}
+
+// ── roof forms: height (m) of the roof surface above its base ──
+const ROOF_DEFAULT_RISE = {
+  dome: (sh) => (sh.r ?? sh.rx ?? 5) * VOXEL_M, cone: (sh) => (sh.r ?? sh.rx) * VOXEL_M * 0.8,
+  spire: (sh) => (sh.r ?? 5) * VOXEL_M * 1.6,
+};
+function roofHeight(rf, px, pz) {
+  const sh = rf.shape, rise = rf.rise;
+  let t = shapeT(sh, px, pz);
+  if (t > 1) return null;
+  if (rf.form === 'dome') {
+    let baseR = (sh.r ?? sh.rx ?? 1) * VOXEL_M;
+    if (sh.kind === 'rect') {
+      const [x0, z0, x1, z1] = shapeBounds(sh), a = (x1 - x0 + 1) / 2, b = (z1 - z0 + 1) / 2;
+      t = Math.hypot((px - x0 - a) / a, (pz - z0 - b) / b);
+      if (t > 1) return null;
+      baseR = a * VOXEL_M;
+    }
+    if (rise >= baseR * 0.999) return rise * Math.sqrt(Math.max(0, 1 - t * t));
+    const rs = (baseR * baseR + rise * rise) / (2 * rise);
+    return Math.max(0, Math.sqrt(Math.max(0, rs * rs - (t * baseR) ** 2)) - (rs - rise));
+  }
+  if (rf.form === 'cone' || rf.form === 'spire') return rise * (1 - t);
+  const [x0, z0, x1, z1] = shapeBounds(sh);
+  const ha = (x1 - x0 + 1) / 2, hb = (z1 - z0 + 1) / 2, dx = px - x0 - ha, dz = pz - z0 - hb;
+  const [along, a, across, b] = (rf.axis || 'x') === 'x' ? [dx, ha, dz, hb] : [dz, hb, dx, ha];
+  if (rf.form === 'gable') return rise * (1 - Math.abs(across) / b);
+  if (rf.form === 'hip') return rise * Math.max(0, Math.min((b - Math.abs(across)) / b, (a - Math.abs(along)) / b));
+  if (rf.form === 'shed') return rise * (across + b) / (2 * b);
+  if (rf.form === 'vault') return rise * Math.sqrt(Math.max(0, 1 - (across / b) ** 2));
+  return null;
+}
+function defaultRise(form, sh) {
+  if (ROOF_DEFAULT_RISE[form]) return Math.round(ROOF_DEFAULT_RISE[form](sh) * 10) / 10;
+  const [x0, z0, x1, z1] = shapeBounds(sh), span = Math.min(x1 - x0 + 1, z1 - z0 + 1) * VOXEL_M;
+  const k = { gable: 0.25, hip: 0.25, shed: 0.15, vault: 0.35 }[form] || 0.25;
+  return Math.max(0.3, Math.round(span * k * 10) / 10);
+}
+
+// ── Shape tool: round / oval / polygonal / bay rooms, walls, cuts, slabs ──
+const SHAPE_ACTIONS = { room: 'Room with walls', walls: 'Walls only', cut: 'Cut out (courtyard, setback)', slab: 'Add slab (balcony, deck)' };
+function currentShape(cx, cz) {
+  const o = S.shapeOpts, r = o.r / VOXEL_M;
+  if (o.kind === 'ellipse') return { kind: 'ellipse', cx, cz, rx: o.w / 2 / VOXEL_M, rz: o.d / 2 / VOXEL_M };
+  if (o.kind === 'circle') return { kind: 'ellipse', cx, cz, rx: r, rz: r };
+  if (o.kind === 'semicircle') return { kind: 'semicircle', cx, cz, r, rot: o.rot };
+  return { kind: 'polygon', cx, cz, r, sides: o.sides, rot: o.rot };
+}
+// Grow the site so a shape fits; existing work shifts with it.
+function fitSite(sh) {
+  const [x0, z0, x1, z1] = shapeBounds(sh);
+  const left = Math.max(0, -x0 + 1), top = Math.max(0, -z0 + 1);
+  const right = Math.max(0, x1 - (S.nx - 1) + 1), bottom = Math.max(0, z1 - (S.nz - 1) + 1);
+  if (!(left || top || right || bottom)) return [0, 0];
+  if (S.nx + left + right > MAX_XZ || S.nz + top + bottom > MAX_XZ) {
+    setHud(`That shape needs a site over ${m(MAX_XZ)} m — make it smaller or move it inwards.`);
+    return null;
+  }
+  shiftModel(left, top);
+  S.nx += left + right; S.nz += top + bottom;
+  return [left, top];
+}
+function shiftModel(dx, dz) {
+  if (!dx && !dz) return;
+  const mv = (sh) => (sh.kind === 'rect' ? { ...sh, x0: sh.x0 + dx, x1: sh.x1 + dx, z0: sh.z0 + dz, z1: sh.z1 + dz } : { ...sh, cx: sh.cx + dx, cz: sh.cz + dz });
+  for (const fl of S.floors) {
+    fl.voxels = new Map([...fl.voxels].map(([k, t]) => { const [x, y, z] = parse(k); return [key(x + dx, y, z + dz), t]; }));
+    for (const r of fl.rooms) { r.x0 += dx; r.x1 += dx; r.z0 += dz; r.z1 += dz; if (r.shape) r.shape = mv(r.shape); }
+    for (const st of fl.stairs || []) { st.x0 += dx; st.x1 += dx; st.z0 += dz; st.z1 += dz; }
+    for (const rf of fl.roofs || []) { rf.shape = mv(rf.shape); rf.cut = (rf.cut || []).map(([x, z]) => [x + dx, z + dz]); }
+  }
+  S.openingSpecs = Object.fromEntries(Object.entries(S.openingSpecs).map(([k, v]) => {
+    const [f, xz] = k.split('|'); const [x, z] = xz.split(',').map(Number);
+    return [`${f}|${x + dx},${z + dz}`, v];
+  }));
+  if (S.sectionZ != null) S.sectionZ += dz;
+}
+function applyShape(cx, cz) {
+  if (!editable()) return;
+  pushHistory();
+  let sh = currentShape(cx, cz);
+  const shift = fitSite(sh);
+  if (!shift) { S.history.pop(); return; }
+  if (shift[0] || shift[1]) sh = currentShape(cx + shift[0], cz + shift[1]);
+  const o = S.shapeOpts, cells = shapeCells(sh);
+  const inner = new Set(shapeCells(shapeOffset(sh, -o.thick)).map(([x, z]) => x + ',' + z));
+  const ring = cells.filter(([x, z]) => !inner.has(x + ',' + z));
+  const slab = ([x, z]) => {
+    if (!S.voxels.has(key(x, 0, z))) S.voxels.set(key(x, 0, z), 'floor');
+    if (!S.voxels.has(key(x, S.ny + 1, z))) S.voxels.set(key(x, S.ny + 1, z), 'roof');
+  };
+  if (o.action === 'cut') {
+    for (const [x, z] of cells) for (let y = 0; y <= S.ny + 1; y++) S.voxels.delete(key(x, y, z));
+    const [bx0, bz0, bx1, bz1] = shapeBounds(sh);
+    S.rooms = S.rooms.filter((r) => !(r.x0 >= bx0 && r.x1 <= bx1 && r.z0 >= bz0 && r.z1 <= bz1));
+  } else if (o.action === 'slab') {
+    cells.forEach(slab);
+  } else {
+    if (o.action === 'room') {
+      cells.forEach(slab);
+      for (const [x, z] of cells) if (inner.has(x + ',' + z)) for (let y = 1; y <= S.ny; y++) S.voxels.delete(key(x, y, z));
+    }
+    for (const [x, z] of ring) stampColumn(x, z);
+    if (o.action === 'room') {
+      const [bx0, bz0, bx1, bz1] = shapeBounds(shapeOffset(sh, -o.thick));
+      const name = { circle: 'Round room', ellipse: 'Oval room', semicircle: 'Bay', polygon: `${(POLY_NAMES[o.sides] || 'Polygonal')[0].toUpperCase()}${(POLY_NAMES[o.sides] || 'polygonal').slice(1)} room` }[o.kind];
+      const room = { id: uid(), name, x0: bx0, z0: bz0, x1: bx1, z1: bz1, shape: shapeOffset(sh, -o.thick), color: ROOM_COLORS[S.rooms.length % ROOM_COLORS.length] };
+      S.rooms.push(room);
+      S.selectedRoom = room.id;
+    }
+  }
+  applyStairwells();
+  syncControls();
+  onModelChanged({ refit: !!(shift[0] || shift[1]) });
+  if (o.action === 'room') { const input = document.querySelector(`[data-room="${S.selectedRoom}"] input`); input?.focus(); input?.select(); }
+}
+function renderShapePanel() {
+  const box = $('shapePanel');
+  box.hidden = S.tool2d !== 'shape';
+  if (box.hidden) return;
+  const o = S.shapeOpts;
+  const opt = (map, cur) => Object.entries(map).map(([k, l]) => `<option value="${k}" ${k === String(cur) ? 'selected' : ''}>${l}</option>`).join('');
+  box.innerHTML = `<h3>Shape</h3>
+    <div class="dims two">
+      <label>Shape<select data-o="kind">${opt({ circle: 'Circle', ellipse: 'Oval (ellipse)', polygon: 'Polygon', semicircle: 'Semicircle (bay)' }, o.kind)}</select></label>
+      ${o.kind === 'polygon' ? `<label>Sides<select data-o="sides">${opt(Object.fromEntries([3, 4, 5, 6, 7, 8, 9, 10, 12].map((n) => [n, `${n} — ${POLY_NAMES[n]}`])), o.sides)}</select></label>` : '<span></span>'}
+      ${o.kind === 'ellipse'
+    ? `<label>Width (m)<input type="number" data-o="w" min="0.9" max="30" step="0.3" value="${o.w}"></label><label>Depth (m)<input type="number" data-o="d" min="0.9" max="30" step="0.3" value="${o.d}"></label>`
+    : `<label>Radius (m)<input type="number" data-o="r" min="0.6" max="15" step="0.15" value="${o.r}"></label>`}
+      ${o.kind === 'polygon' || o.kind === 'semicircle' ? `<label>${o.kind === 'semicircle' ? 'Faces' : 'Rotation'}<select data-o="rot">${opt(o.kind === 'semicircle' ? { 270: 'Up (back)', 90: 'Down (front)', 180: 'Left', 0: 'Right' } : { 0: '0°', 15: '15°', 22.5: '22.5°', 30: '30°', 45: '45°', 90: '90°' }, o.rot)}</select></label>` : ''}
+      <label>Action<select data-o="action">${opt(SHAPE_ACTIONS, o.action)}</select></label>
+      ${o.action === 'room' || o.action === 'walls' ? `<label>Wall<select data-o="thick">${opt({ 1: '0.3 m', 2: '0.6 m' }, o.thick)}</select></label>` : ''}
+    </div>
+    <p class="note">${shapeLabel(currentShape(0, 0))}, ${shapeArea(currentShape(0, 0)).toFixed(1)} m². Click the plan to place its centre — the outline follows the pointer. Curves follow the 0.3 m grid; rooms keep their true outline for areas and finishes. The site grows if the shape goes past its edge.</p>`;
+  box.querySelectorAll('[data-o]').forEach((el) => el.addEventListener('change', () => {
+    const k = el.dataset.o, v = el.value;
+    o[k] = ['sides', 'thick'].includes(k) ? parseInt(v, 10) : ['kind', 'action'].includes(k) ? v : parseFloat(v);
+    if (k === 'kind') o.rot = o.kind === 'semicircle' ? 90 : 0;
+    renderShapePanel(); renderPlan();
+  }));
+}
+
+// ── Roof tool: domes, cones, spires, gables, hips, sheds, vaults ──
+function roofFootprint(cx, cz) {
+  const o = S.roofOpts, r = o.r / VOXEL_M;
+  if (o.foot === 'polygon') return { kind: 'polygon', cx, cz, r, sides: o.sides, rot: o.sides === 4 ? 45 : 0 };
+  return { kind: 'ellipse', cx, cz, rx: r, rz: r };
+}
+function addRoof(sh) {
+  if (!editable()) return;
+  const o = S.roofOpts;
+  pushHistory();
+  const rf = { id: uid(), form: o.form, shape: sh, rise: o.riseAuto ? defaultRise(o.form, sh) : o.rise, cover: o.cover, axis: o.axis, cut: [] };
+  if (sh.kind === 'rect' && o.axisAuto) {
+    const [x0, z0, x1, z1] = shapeBounds(sh);
+    rf.axis = x1 - x0 >= z1 - z0 ? 'x' : 'z';               // ridge along the long side
+  }
+  if (o.replace) {
+    for (const [x, z] of shapeCells(sh)) if (S.voxels.get(key(x, S.ny + 1, z)) === 'roof') { S.voxels.delete(key(x, S.ny + 1, z)); rf.cut.push([x, z]); }
+  }
+  (S.floors[S.floor].roofs ||= []).push(rf);
+  S.selectedRoof = rf.id;
+  onModelChanged();
+  renderRoofPanel();
+}
+function removeRoof(id) {
+  const fl = S.floors[S.floor], rf = (fl.roofs || []).find((x) => x.id === id);
+  if (!rf || !editable()) return;
+  pushHistory();
+  for (const [x, z] of rf.cut || []) S.voxels.set(key(x, S.ny + 1, z), 'roof');
+  fl.roofs = fl.roofs.filter((x) => x.id !== id);
+  S.selectedRoof = null;
+  onModelChanged();
+  renderRoofPanel();
+}
+const roofAt = (px, pz) => [...(S.floors[S.floor].roofs || [])].reverse().find((rf) => shapeContains(rf.shape, px, pz));
+function renderRoofPanel() {
+  const box = $('roofPanel');
+  box.hidden = S.tool2d !== 'roof';
+  if (box.hidden || !FINISHES?.roof_forms) return;
+  const o = S.roofOpts, forms = FINISHES.roof_forms;
+  const sel = (S.floors[S.floor].roofs || []).find((x) => x.id === S.selectedRoof);
+  const opt = (map, cur) => Object.entries(map).map(([k, l]) => `<option value="${k}" ${k === String(cur) ? 'selected' : ''}>${esc(l)}</option>`).join('');
+  if (sel) {
+    box.innerHTML = `<h3>${esc(forms[sel.form].label)} — ${esc(shapeLabel(sel.shape))}</h3>
+      <div class="dims two">
+        <label>Rise (m)<input type="number" data-s="rise" min="0.3" max="15" step="0.1" value="${sel.rise}"></label>
+        <label>Covering<select data-s="cover">${opt(FINISHES.roof_covers, sel.cover)}</select></label>
+        ${sel.shape.kind === 'rect' && ['gable', 'hip', 'shed', 'vault'].includes(sel.form) ? `<label>Ridge runs<select data-s="axis">${opt({ x: 'Left–right', z: 'Front–back' }, sel.axis)}</select></label>` : ''}
+      </div>
+      <p class="note">${sel.cut?.length ? 'The flat roof under it was removed.' : 'Sits on the flat roof.'} Click another roof to select it, or empty plan to add a new one.</p>
+      <button class="btn small" id="roofRemove">Remove this roof</button>`;
+    box.querySelectorAll('[data-s]').forEach((el) => el.addEventListener('change', () => {
+      if (!editable()) { renderRoofPanel(); return; }
+      pushHistory();
+      sel[el.dataset.s] = el.dataset.s === 'rise' ? clamp(parseFloat(el.value) || 1, 0.3, 15) : el.value;
+      onModelChanged(); renderRoofPanel();
+    }));
+    $('roofRemove').addEventListener('click', () => removeRoof(sel.id));
+    return;
+  }
+  const foots = forms[o.form].footprints;
+  if (!foots.includes(o.foot)) o.foot = foots[0];
+  const sample = o.foot === 'rect' ? null : roofFootprint(0, 0);
+  box.innerHTML = `<h3>New roof form</h3>
+    <div class="dims two">
+      <label>Form<select data-o="form">${opt(Object.fromEntries(Object.entries(forms).map(([k, v]) => [k, v.label])), o.form)}</select></label>
+      <label>Footprint<select data-o="foot">${opt(Object.fromEntries(foots.map((f) => [f, { ellipse: 'Circle', polygon: 'Polygon', rect: 'Rectangle (drag)' }[f]])), o.foot)}</select></label>
+      ${o.foot === 'rect' ? '' : `<label>Radius (m)<input type="number" data-o="r" min="0.6" max="15" step="0.15" value="${o.r}"></label>`}
+      ${o.foot === 'polygon' ? `<label>Sides<select data-o="sides">${opt(Object.fromEntries([4, 5, 6, 8, 10, 12].map((n) => [n, `${n} — ${POLY_NAMES[n]}`])), o.sides)}</select></label>` : ''}
+      <label>Rise (m)<input type="number" data-o="rise" min="0.3" max="15" step="0.1" value="${o.riseAuto ? '' : o.rise}" placeholder="auto${sample ? ' ' + defaultRise(o.form, sample) : ''}"></label>
+      <label>Covering<select data-o="cover">${opt(FINISHES.roof_covers, o.cover)}</select></label>
+    </div>
+    <label class="check"><input type="checkbox" data-o="replace" ${o.replace ? 'checked' : ''}> Replace the flat roof under it</label>
+    <p class="note">${o.foot === 'rect' ? 'Drag a rectangle over the roof; the ridge runs along the long side.' : 'Click the plan to place its centre.'}
+      It sits on this floor's roof (${FLOOR_NAMES[S.floor].toLowerCase()}). Leave rise empty for a typical one.</p>`;
+  box.querySelectorAll('[data-o]').forEach((el) => el.addEventListener('change', () => {
+    const k = el.dataset.o;
+    if (k === 'replace') o.replace = el.checked;
+    else if (k === 'rise') { o.riseAuto = el.value === ''; o.rise = clamp(parseFloat(el.value) || 1, 0.3, 15); }
+    else o[k] = ['r'].includes(k) ? parseFloat(el.value) : k === 'sides' ? parseInt(el.value, 10) : el.value;
+    renderRoofPanel(); renderPlan();
+  }));
+}
+
+// Plan symbol for a roof form: dashed outline, ridge / hip / radial lines, label.
+function drawRoofPlan(ctx, rf, X, Y, s, fs, selected) {
+  ctx.save();
+  ctx.strokeStyle = selected ? '#c8572c' : '#6a4c93';
+  ctx.lineWidth = (selected ? 2 : 1.2) * fs;
+  ctx.setLineDash([6 * fs, 4 * fs]);
+  shapePath(ctx, rf.shape, X, Y, s); ctx.stroke();
+  ctx.setLineDash([]);
+  const sh = rf.shape, [x0, z0, x1, z1] = shapeBounds(sh);
+  const cx = sh.kind === 'rect' ? (x0 + x1 + 1) / 2 : sh.cx, cz = sh.kind === 'rect' ? (z0 + z1 + 1) / 2 : sh.cz;
+  ctx.beginPath();
+  if (rf.form === 'dome' || rf.form === 'cone') {
+    for (const k of [0.66, 0.33]) { const inner = sh.kind === 'rect' ? { ...sh } : shapeOffset(sh, -(sh.r ?? sh.rx) * (1 - k)); if (sh.kind !== 'rect') { shapePath(ctx, inner, X, Y, s); ctx.stroke(); } }
+    ctx.beginPath(); ctx.arc(X(cx), Y(cz), 2.5 * fs, 0, Math.PI * 2); ctx.fillStyle = ctx.strokeStyle; ctx.fill();
+  } else if (rf.form === 'spire') {
+    if (sh.kind === 'polygon') for (let i = 0; i < sh.sides; i++) { const a = ((sh.rot || 0) * Math.PI) / 180 + (2 * Math.PI * i) / sh.sides; ctx.moveTo(X(cx), Y(cz)); ctx.lineTo(X(cx + Math.cos(a) * sh.r), Y(cz + Math.sin(a) * sh.r)); }
+    else for (const [px, pz] of [[x0, z0], [x1 + 1, z0], [x0, z1 + 1], [x1 + 1, z1 + 1]]) { ctx.moveTo(X(cx), Y(cz)); ctx.lineTo(X(px), Y(pz)); }
+    ctx.stroke();
+  } else {
+    const ax = (rf.axis || 'x') === 'x', a = ax ? (x1 - x0 + 1) / 2 : (z1 - z0 + 1) / 2, b = ax ? (z1 - z0 + 1) / 2 : (x1 - x0 + 1) / 2;
+    const P = (along, across) => (ax ? [X(cx + along), Y(cz + across)] : [X(cx + across), Y(cz + along)]);
+    if (rf.form === 'gable' || rf.form === 'vault') { ctx.moveTo(...P(-a, 0)); ctx.lineTo(...P(a, 0)); }
+    if (rf.form === 'hip') {
+      const r = Math.max(0, a - b);
+      ctx.moveTo(...P(-r, 0)); ctx.lineTo(...P(r, 0));
+      for (const sx of [-1, 1]) for (const sy of [-1, 1]) { ctx.moveTo(...P(sx * r, 0)); ctx.lineTo(...P(sx * a, sy * b)); }
+    }
+    if (rf.form === 'shed') { ctx.moveTo(...P(0, b * 0.6)); ctx.lineTo(...P(0, -b * 0.6)); ctx.moveTo(...P(-0.4, -b * 0.4)); ctx.lineTo(...P(0, -b * 0.6)); ctx.lineTo(...P(0.4, -b * 0.4)); }
+    ctx.stroke();
+  }
+  ctx.fillStyle = ctx.strokeStyle;
+  ctx.font = `700 ${10 * fs}px Inter, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  const label = FINISHES?.roof_forms?.[rf.form]?.label || rf.form;
+  // label towards the top of the footprint so it does not sit on the room name
+  const ly = sh.kind === 'rect' ? Y(z0) + (z1 - z0 + 1) * s * 0.18 : Y(cz) + 5 * fs;
+  ctx.fillText(`${label.toUpperCase()} · rise ${rf.rise} m`, X(cx), ly);
+  ctx.restore();
+}
+
+// 3D: smooth roof surfaces (and gable/end walls) from the height function.
+const roofGroup = new THREE.Group();
+const ROOF_MATS = {
+  rcc: new THREE.MeshLambertMaterial({ color: 0xd9d3c9, side: THREE.DoubleSide }),
+  tiles: new THREE.MeshLambertMaterial({ color: 0xb4553a, side: THREE.DoubleSide }),
+  metal: new THREE.MeshLambertMaterial({ color: 0x8b9aa6, side: THREE.DoubleSide }),
+};
+const gableMat = new THREE.MeshLambertMaterial({ color: TYPE_INFO.wall.color, side: THREE.DoubleSide });
+function rebuildRoofs3d() {
+  for (const c of [...roofGroup.children]) { c.geometry?.dispose(); roofGroup.remove(c); }
+  const L = storeyLevels();
+  S.floors.forEach((fl, f) => {
+    for (const rf of fl.roofs || []) {
+      const base = f * L + S.ny + 1 + (rf.cut?.length ? 0 : 1);
+      if (base > S.cutLevel || (f === S.storeys - 1 && !S.showRoof)) continue;
+      const [x0, z0, x1, z1] = shapeBounds(rf.shape), step = 0.25;
+      const nx = Math.round((x1 - x0 + 1) / step), nz = Math.round((z1 - z0 + 1) / step);
+      const pos = [], idx = [], id = (i, j) => i * (nz + 1) + j, H = [];
+      // Grid points outside the footprint are pulled onto its outline, so the
+      // rim of a dome or cone is a clean curve rather than a jagged edge.
+      const ccx = rf.shape.kind === 'rect' ? (x0 + x1 + 1) / 2 : rf.shape.cx, ccz = rf.shape.kind === 'rect' ? (z0 + z1 + 1) / 2 : rf.shape.cz;
+      for (let i = 0; i <= nx; i++) for (let j = 0; j <= nz; j++) {
+        let px = x0 + i * step, pz = z0 + j * step;
+        const tt = shapeT(rf.shape, px, pz);
+        if (tt > 1 && Number.isFinite(tt)) { px = ccx + (px - ccx) / tt; pz = ccz + (pz - ccz) / tt; }
+        else if (!Number.isFinite(tt)) { px = ccx; pz = ccz; }          // behind a semicircle's flat side
+        const h = roofHeight(rf, ccx + (px - ccx) * 0.999, ccz + (pz - ccz) * 0.999) ?? 0;
+        H.push(h);
+        pos.push(px - S.nx / 2, base + h / VOXEL_M, pz - S.nz / 2);
+      }
+      for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++) {
+        const a = id(i, j), b = id(i + 1, j), c = id(i + 1, j + 1), d = id(i, j + 1);
+        if ([a, b, c, d].every((k) => H[k] != null)) idx.push(a, b, c, a, c, d);
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geo.setIndex(idx); geo.computeVertexNormals();
+      roofGroup.add(new THREE.Mesh(geo, ROOF_MATS[rf.cover] || ROOF_MATS.rcc));
+      // vertical end walls (gable ends, shed high side, vault ends)
+      if (rf.shape.kind === 'rect') {
+        const wp = [], wi = [];
+        const edge = (pts) => pts.forEach(([px, pz, h], k) => {
+          if (k === 0) return;
+          const [qx, qz, g] = pts[k - 1];
+          if (h < 0.01 && g < 0.01) return;
+          const n = wp.length / 3;
+          for (const [ax, az, ay] of [[qx, qz, 0], [px, pz, 0], [px, pz, h], [qx, qz, g]]) wp.push(ax - S.nx / 2, base + ay / VOXEL_M, az - S.nz / 2);
+          wi.push(n, n + 1, n + 2, n, n + 2, n + 3);
+        });
+        const e = 0.01, hh = (px, pz) => roofHeight(rf, px, pz) ?? 0;
+        for (const pz of [z0 + e, z1 + 1 - e]) edge(Array.from({ length: nx + 1 }, (_, i) => [x0 + i * step, pz, hh(Math.min(x1 + 1 - e, Math.max(x0 + e, x0 + i * step)), pz)]));
+        for (const px of [x0 + e, x1 + 1 - e]) edge(Array.from({ length: nz + 1 }, (_, j) => [px, z0 + j * step, hh(px, Math.min(z1 + 1 - e, Math.max(z0 + e, z0 + j * step)))]));
+        if (wi.length) {
+          const g = new THREE.BufferGeometry();
+          g.setAttribute('position', new THREE.Float32BufferAttribute(wp, 3)); g.setIndex(wi); g.computeVertexNormals();
+          roofGroup.add(new THREE.Mesh(g, gableMat));
+        }
+      }
+    }
+  });
+}
+
+// Elevations/section: the roof's silhouette (and its cut line in a section).
+function roofSilhouettes(view) {
+  const L = storeyLevels(), out = [];
+  const sec = view.kind === 'section', zc = sec ? view.z + 0.5 : 0;
+  const map = {
+    front: (x, z) => [x, S.nz - z], back: (x, z) => [S.nx - x, z], left: (x, z) => [z, x], right: (x, z) => [S.nz - z, S.nx - x],
+  };
+  S.floors.forEach((fl, f) => {
+    for (const rf of fl.roofs || []) {
+      const base = f * L + S.ny + 1 + (rf.cut?.length ? 0 : 1);
+      const [x0, z0, x1, z1] = shapeBounds(rf.shape), step = 0.25, buckets = new Map();
+      for (let px = x0 + step / 2; px < x1 + 1; px += step) for (let pz = z0 + step / 2; pz < z1 + 1; pz += step) {
+        if (sec && pz > zc) continue;
+        const h = roofHeight(rf, px, pz);
+        if (h == null) continue;
+        const [u, d] = sec ? [px, zc - pz] : map[view.side](px, pz);
+        const k = Math.floor(u / step), cur = buckets.get(k);
+        if (!cur) buckets.set(k, { h, d });
+        else { cur.h = Math.max(cur.h, h); cur.d = Math.min(cur.d, d); }
+      }
+      const cut = [];
+      if (sec && zc >= z0 && zc <= z1 + 1) for (let px = x0; px <= x1 + 1; px += step / 2) { const h = roofHeight(rf, px, zc); if (h != null) cut.push([px, base + h / VOXEL_M]); }
+      out.push({ rf, base, cols: [...buckets.entries()].sort((a, b) => a[0] - b[0]).map(([k, v]) => [k * step, k * step + step, base + v.h / VOXEL_M, v.d]), cut });
+    }
+  });
+  return out;
+}
+// `at(u, v)` is the drawing's block grid, so walls in front hide the roof behind them.
+function drawRoofSilhouettes(ctx, view, X, Y, s, fs, at) {
+  for (const { rf, base, cols, cut } of roofSilhouettes(view)) {
+    if (!cols.length) continue;
+    const col = rf.cover === 'tiles' ? [180, 85, 58] : rf.cover === 'metal' ? [139, 154, 166] : [214, 207, 196];
+    const hidden = (u, v, d) => { const c = at(Math.floor(u), v); return c && c.d < d; };
+    ctx.save();
+    ctx.strokeStyle = '#2e2c2a'; ctx.lineWidth = 1.2 * fs;
+    for (const [u0, u1, top, d] of cols) {
+      ctx.fillStyle = rgb(fade(col, Math.min(0.55, d * 0.03)));
+      for (let v = Math.floor(base); v < Math.ceil(top); v++) {
+        if (hidden(u0, v, d)) continue;
+        const y0 = Math.max(base, v), y1 = Math.min(top, v + 1);
+        ctx.fillRect(X(u0), Y(y1), (u1 - u0) * s + 0.5, (y1 - y0) * s + 0.5);
+      }
+    }
+    // outline along the visible top and sides
+    ctx.beginPath();
+    cols.forEach(([u0, u1, top, d], i) => {
+      if (hidden(u0, Math.floor(top - 1e-6), d)) return;
+      ctx.moveTo(X(u0), Y(top)); ctx.lineTo(X(u1), Y(top));
+      const prev = cols[i - 1], next = cols[i + 1];
+      if (prev && prev[2] !== top) { ctx.moveTo(X(u0), Y(prev[2])); ctx.lineTo(X(u0), Y(top)); }
+      if (!prev) { ctx.moveTo(X(u0), Y(base)); ctx.lineTo(X(u0), Y(top)); }
+      if (!next) { ctx.moveTo(X(u1), Y(top)); ctx.lineTo(X(u1), Y(base)); }
+    });
+    ctx.stroke();
+    if (cut.length > 1) {
+      ctx.strokeStyle = 'rgb(62,60,58)'; ctx.lineWidth = Math.max(2, ROOF_SHELL_M / VOXEL_M * s);
+      ctx.beginPath(); cut.forEach(([u, v], i) => ctx[i ? 'lineTo' : 'moveTo'](X(u), Y(v))); ctx.stroke();
+    }
+    ctx.restore();
+  }
+}
+const ROOF_SHELL_M = 0.12;
+
 // ── Floors ──────────────────────────────────────────────────
 function copyFloor(fl) {
   return {
     voxels: new Map(fl.voxels),
     rooms: fl.rooms.map((r) => ({ ...r, id: uid(), finish: r.finish ? { ...r.finish } : undefined })),
     stairs: (fl.stairs || []).map((st) => ({ ...st, id: uid() })),
+    roofs: (fl.roofs || []).map((rf) => ({ ...rf, id: uid(), shape: { ...rf.shape }, cut: [...(rf.cut || [])] })),
   };
 }
 function copySpecs(from, to) {
@@ -423,6 +885,8 @@ function setFloor(f) {
   S.floor = clamp(f, 0, S.storeys - 1);
   S.selectedRoom = null;
   S.selectedOpening = null;
+  S.selectedRoof = null;
+  S.selectedStair = null;
   if (S.estimate) renderEstimate();
   syncFloorPicker();
   renderRooms(); renderOpeningPanel(); renderPlan();
@@ -485,7 +949,7 @@ function counts() {
 
 // ── History (undo) ──────────────────────────────────────────
 function snapshot() {
-  return JSON.stringify({ f: S.floors.map((fl) => ({ v: [...fl.voxels], r: fl.rooms, s: fl.stairs || [] })), at: S.floor, sp: S.openingSpecs });
+  return JSON.stringify({ f: S.floors.map((fl) => ({ v: [...fl.voxels], r: fl.rooms, s: fl.stairs || [], o: fl.roofs || [] })), at: S.floor, sp: S.openingSpecs, nx: S.nx, nz: S.nz });
 }
 function pushHistory() {
   S.history.push(snapshot());
@@ -497,7 +961,8 @@ function undo() {
   const snap = S.history.pop();
   if (!snap) return;
   const d = JSON.parse(snap);
-  S.floors = d.f.map((fl) => ({ voxels: new Map(fl.v), rooms: fl.r, stairs: fl.s || [] }));
+  S.floors = d.f.map((fl) => ({ voxels: new Map(fl.v), rooms: fl.r, stairs: fl.s || [], roofs: fl.o || [] }));
+  if (d.nx) { S.nx = d.nx; S.nz = d.nz; }
   S.floor = Math.min(d.at, S.floors.length - 1);
   S.openingSpecs = d.sp || {};
   if (!S.rooms.some((r) => r.id === S.selectedRoom)) S.selectedRoom = null;
@@ -566,6 +1031,7 @@ const voxelGroup = new THREE.Group();
 // (stair meshes live in stairGroup, added to the scene below)
 scene.add(voxelGroup);
 scene.add(stairGroup);
+scene.add(roofGroup);
 let grid = null;
 const groundPlane = new THREE.Mesh(
   new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
@@ -638,6 +1104,7 @@ function rebuild3d() {
   if (grid) { scene.remove(grid); grid.geometry.dispose(); }
   const size = Math.max(S.nx, S.nz) + 8;
   rebuildStairs3d();
+  rebuildRoofs3d();
   grid = new THREE.GridHelper(size, size, 0xb9bcc2, 0xd6d8dc);
   grid.position.y = -0.001;
   scene.add(grid);
@@ -803,7 +1270,8 @@ function drawPlan(ctx, w, h, opts = {}) {
   // rooms
   for (const r of S.rooms) {
     ctx.fillStyle = r.color + (opts.print ? '55' : '66');
-    ctx.fillRect(X(r.x0), Y(r.z0), (r.x1 - r.x0 + 1) * s, (r.z1 - r.z0 + 1) * s);
+    if (r.shape) { shapePath(ctx, r.shape, X, Y, s); ctx.fill(); }
+    else ctx.fillRect(X(r.x0), Y(r.z0), (r.x1 - r.x0 + 1) * s, (r.z1 - r.z0 + 1) * s);
   }
 
   // grid
@@ -851,6 +1319,16 @@ function drawPlan(ctx, w, h, opts = {}) {
   if (S.floor > 0) for (const st of S.floors[S.floor - 1].stairs || []) {
     if (!stairAt(st.x0, st.z0)) drawStairs(ctx, st, X, Y, s, fs, { ghost: true });
   }
+  for (const rf of S.floors[S.floor].roofs || []) drawRoofPlan(ctx, rf, X, Y, s, fs, !opts.print && rf.id === S.selectedRoof && S.tool2d === 'roof');
+  if (!opts.print && S.hoverPt && !planDrag && (S.tool2d === 'shape' || (S.tool2d === 'roof' && S.roofOpts.foot !== 'rect'))) {
+    const [hx, hz] = S.hoverPt;
+    const prev = S.tool2d === 'shape' ? currentShape(hx, hz) : roofFootprint(hx, hz);
+    ctx.save();
+    ctx.strokeStyle = S.tool2d === 'shape' && S.shapeOpts.action === 'cut' ? '#c0392b' : '#c8572c';
+    ctx.fillStyle = 'rgba(200,87,44,.08)'; ctx.lineWidth = 2; ctx.setLineDash([6, 4]);
+    shapePath(ctx, prev, X, Y, s); ctx.fill(); ctx.stroke();
+    ctx.restore();
+  }
 
   // room outlines + labels
   for (const r of S.rooms) {
@@ -858,7 +1336,8 @@ function drawPlan(ctx, w, h, opts = {}) {
     ctx.strokeStyle = sel ? '#c8572c' : shade(r.color, -0.35);
     ctx.lineWidth = (sel ? 2.5 : 1.25) * fs;
     ctx.setLineDash(sel ? [] : [5, 4]);
-    ctx.strokeRect(X(r.x0) + 1, Y(r.z0) + 1, (r.x1 - r.x0 + 1) * s - 2, (r.z1 - r.z0 + 1) * s - 2);
+    if (r.shape) { shapePath(ctx, r.shape, X, Y, s); ctx.stroke(); }
+    else ctx.strokeRect(X(r.x0) + 1, Y(r.z0) + 1, (r.x1 - r.x0 + 1) * s - 2, (r.z1 - r.z0 + 1) * s - 2);
     ctx.setLineDash([]);
     drawRoomLabel(ctx, r, X, Y, s, fs);
   }
@@ -995,12 +1474,13 @@ function drawRoomLabel(ctx, r, X, Y, s, fs = 1) {
   ctx.fillText(r.name.toUpperCase(), cx, cy - size * 0.55, boxW - 6);
   ctx.font = `400 ${size * 0.72}px Inter, sans-serif`;
   ctx.fillStyle = '#4a4e55';
-  const area = `${(wC * hC * CELL_AREA).toFixed(1)} m²`;
-  const full = `${m(wC)} × ${m(hC)} m  ·  ${area}`;
+  const area = `${(r.shape ? shapeArea(r.shape) : wC * hC * CELL_AREA).toFixed(1)} m²`;
+  const dims = r.shape ? shapeLabel(r.shape) : `${m(wC)} × ${m(hC)} m`;
+  const full = `${dims}  ·  ${area}`;
   // narrow rooms get two short lines instead of one squeezed line
   if (ctx.measureText(full).width <= boxW - 6) ctx.fillText(full, cx, cy + size * 0.6);
   else {
-    ctx.fillText(`${m(wC)} × ${m(hC)} m`, cx, cy + size * 0.6, boxW - 6);
+    ctx.fillText(dims, cx, cy + size * 0.6, boxW - 6);
     ctx.fillText(area, cx, cy + size * 1.45, boxW - 6);
   }
 }
@@ -1099,19 +1579,42 @@ function planCellAt(ev, clampToGrid = false) {
   else if (x < 0 || z < 0 || x >= S.nx || z >= S.nz) return null;
   return [x, z];
 }
-const roomAt = (x, z) => [...S.rooms].reverse().find((r) => x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1);
+const roomAt = (x, z) => [...S.rooms].reverse().find((r) => (r.shape ? shapeContains(r.shape, x + 0.5, z + 0.5)
+  : x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1));
+// Pointer position on the plan in blocks, snapped to half a block.
+function planPointAt(ev) {
+  if (!planLayout) return null;
+  const r = planCanvas.getBoundingClientRect();
+  const snap = (v) => Math.round(v * 2) / 2;
+  return [snap((ev.clientX - r.left - planLayout.ox) / planLayout.s), snap((ev.clientY - r.top - planLayout.oy) / planLayout.s)];
+}
 
 let painting = false;
 let paintedThisStroke = null;
 planCanvas.addEventListener('pointerdown', (e) => {
-  const c = planCellAt(e);
+  // a press just outside the site (within ~1.5 blocks) snaps to its edge
+  let c = planCellAt(e);
+  if (!c && planLayout) {
+    const r = planCanvas.getBoundingClientRect();
+    const fx = (e.clientX - r.left - planLayout.ox) / planLayout.s, fz = (e.clientY - r.top - planLayout.oy) / planLayout.s;
+    if (fx > -1.5 && fz > -1.5 && fx < S.nx + 1.5 && fz < S.nz + 1.5) c = planCellAt(e, true);
+  }
   if (!c) { S.selectedRoom = null; renderRooms(); renderPlan(); return; }
   if (S.tool2d === 'comment') { hub?.planClick(...c); return; }
   if (!editable()) return;
   if (S.tool2d === 'door' || S.tool2d === 'window') { openingClick(c); return; }
+  if (S.tool2d === 'shape') { const p = planPointAt(e); applyShape(p[0], p[1]); return; }
+  if (S.tool2d === 'roof') {
+    const p = planPointAt(e), hit = roofAt(p[0], p[1]);
+    if (hit) { S.selectedRoof = hit.id; renderRoofPanel(); renderPlan(); return; }
+    if (S.selectedRoof) {
+      S.selectedRoof = null; renderRoofPanel(); renderPlan();
+      if (S.roofOpts.foot !== 'rect') return;            // a click just deselects; a drag still draws
+    } else if (S.roofOpts.foot !== 'rect') { addRoof(roofFootprint(p[0], p[1])); return; }
+  }
   planCanvas.setPointerCapture(e.pointerId);
   if (S.tool2d === 'stairs' && stairAt(...c)) { S.selectedStair = stairAt(...c).id; renderStairPanel(); renderPlan(); return; }
-  if (S.tool2d === 'room' || S.tool2d === 'cut' || S.tool2d === 'slab' || S.tool2d === 'stairs') {
+  if (S.tool2d === 'room' || S.tool2d === 'cut' || S.tool2d === 'slab' || S.tool2d === 'stairs' || S.tool2d === 'roof') {
     planDrag = { x0: c[0], z0: c[1], x1: c[0], z1: c[1] };
   } else {
     pushHistory();
@@ -1123,6 +1626,7 @@ planCanvas.addEventListener('pointerdown', (e) => {
   renderPlan();
 });
 planCanvas.addEventListener('pointermove', (e) => {
+  S.hoverPt = planPointAt(e);
   if (planDrag) {
     const c = planCellAt(e, true);
     planDrag.x1 = c[0]; planDrag.z1 = c[1];
@@ -1143,10 +1647,12 @@ planCanvas.addEventListener('pointermove', (e) => {
   renderPlan();
 });
 planCanvas.addEventListener('pointerup', () => {
-  if (planDrag && (S.tool2d === 'cut' || S.tool2d === 'slab' || S.tool2d === 'stairs')) {
+  if (planDrag && (S.tool2d === 'cut' || S.tool2d === 'slab' || S.tool2d === 'stairs' || S.tool2d === 'roof')) {
     const d = normRect(planDrag);
     planDrag = null;
-    if (S.tool2d === 'stairs') addStairs(d); else areaEdit(d, S.tool2d);
+    if (S.tool2d === 'stairs') addStairs(d);
+    else if (S.tool2d === 'roof') { if (d.x1 - d.x0 >= 2 && d.z1 - d.z0 >= 2) addRoof({ kind: 'rect', ...d }); else setHud('Drag a bigger rectangle for the roof.'); }
+    else areaEdit(d, S.tool2d);
     setHud('');
     return;
   }
@@ -1247,7 +1753,7 @@ function renderRooms() {
   list.innerHTML = '';
   let total = 0;
   for (const r of S.rooms) {
-    const area = (r.x1 - r.x0 + 1) * (r.z1 - r.z0 + 1) * CELL_AREA;
+    const area = r.shape ? shapeArea(r.shape) : (r.x1 - r.x0 + 1) * (r.z1 - r.z0 + 1) * CELL_AREA;
     total += area;
     const li = document.createElement('li');
     li.dataset.room = r.id;
@@ -1431,7 +1937,7 @@ function scheduleEstimate() {
 const voxelList = (vox = S.voxels) => [...vox].map(([k, t]) => [...parse(k), t]);
 // What the estimator needs to know about a room.
 const roomPayload = (r) => ({
-  name: r.name, x0: r.x0, z0: r.z0, x1: r.x1, z1: r.z1,
+  name: r.name, x0: r.x0, z0: r.z0, x1: r.x1, z1: r.z1, ...(r.shape ? { shape: r.shape } : {}),
   ...(r.type ? { type: r.type } : {}), ...(r.finish ? { finish: r.finish } : {}),
 });
 
@@ -1447,6 +1953,7 @@ async function refreshEstimate() {
     floors: S.floors.map((fl) => ({
       voxels: voxelList(fl.voxels), rooms: fl.rooms.map(roomPayload),
       stairs: (fl.stairs || []).map(({ x0, z0, x1, z1 }) => ({ x0, z0, x1, z1 })),
+      roofs: (fl.roofs || []).map(({ form, shape, rise, cover, axis }) => ({ form, shape, rise, cover, axis })),
     })),
     opening_specs: S.openingSpecs, rates: S.rates,
     options: { internal_wall: S.internalWall, edge: S.edge },
@@ -1729,6 +2236,8 @@ function setTool2d(t) {
   if (S.selectedOpening && S.selectedOpening.type !== t) S.selectedOpening = null;
   renderOpeningPanel();
   renderStairPanel();
+  renderShapePanel();
+  renderRoofPanel();
   updateToolSections();
   renderPlan();
 }
@@ -1745,7 +2254,7 @@ const projectName = () => $('projectName').value.trim() || 'Untitled project';
 const slug = () => projectName().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'project';
 // jsPDF's built-in fonts only cover Latin-1, so swap symbols they cannot draw.
 const t = (s) => String(s).replace(/²/g, '2').replace(/³/g, '3').replace(/×/g, 'x').replace(/≤/g, '<=')
-  .replace(/[–—]/g, '-').replace(/₹/g, 'Rs. ').replace(/→/g, '->');
+  .replace(/[–—]/g, '-').replace(/₹/g, 'Rs. ').replace(/→/g, '->').replace(/⌀/g, 'dia. ');
 const rs = (n) => `Rs. ${inr.format(n)}`;
 const DISCLAIMER = 'This is an indicative estimate for early planning, prepared with ArchiTech from a simplified block model and '
   + 'standard thumb rules. It is not a structural design, a sanctioned building plan or a contractor quotation. Quantities '
@@ -1875,9 +2384,10 @@ function addPlanPage(doc, { first = false } = {}) {
   const left = 14 + imgWmm + 8;
   const rooms = S.rooms.map((r, i) => {
     const w = r.x1 - r.x0 + 1, h = r.z1 - r.z0 + 1;
-    return [i + 1, t(r.name), `${m(w)} x ${m(h)}`, (w * h * CELL_AREA).toFixed(2), (w * h * CELL_AREA * 10.7639).toFixed(0)];
+    const a = r.shape ? shapeArea(r.shape) : w * h * CELL_AREA;
+    return [i + 1, t(r.name), r.shape ? t(shapeLabel(r.shape)) : `${m(w)} x ${m(h)}`, a.toFixed(2), (a * 10.7639).toFixed(0)];
   });
-  const total = S.rooms.reduce((a, r) => a + (r.x1 - r.x0 + 1) * (r.z1 - r.z0 + 1) * CELL_AREA, 0);
+  const total = S.rooms.reduce((a, r) => a + (r.shape ? shapeArea(r.shape) : (r.x1 - r.x0 + 1) * (r.z1 - r.z0 + 1) * CELL_AREA), 0);
   const sched = (S.estimate?.schedule || []).filter((o) => o.per_floor[S.floor] > 0);
   // Keep both tables on this sheet: smaller type when a floor has many rows.
   const rows = rooms.length + sched.length;
@@ -2154,7 +2664,7 @@ function projectData() {
   return {
     app: 'ArchiTech', version: 1, name: projectName(),
     nx: S.nx, nz: S.nz, ny: S.ny,
-    floors: S.floors.map((fl) => ({ v: [...fl.voxels], rooms: fl.rooms, stairs: fl.stairs || [] })), openingSpecs: S.openingSpecs, edge: S.edge,
+    floors: S.floors.map((fl) => ({ v: [...fl.voxels], rooms: fl.rooms, stairs: fl.stairs || [], roofs: fl.roofs || [] })), openingSpecs: S.openingSpecs, edge: S.edge,
     state: $('stateSelect').value, budget: $('budget').value, rates: S.rates,
     storeys: S.storeys, internalWall: S.internalWall, openingSize: S.openingSize,
   };
@@ -2178,7 +2688,9 @@ function applyProject(d) {
   if (perFloor) {
     const cleanStairs = (st) => (Array.isArray(st) ? st : []).filter((x) => x && ['x0', 'z0', 'x1', 'z1'].every((k) => Number.isInteger(x[k])))
       .map((x) => ({ id: x.id || uid(), x0: x.x0, z0: x.z0, x1: x.x1, z1: x.z1 }));
-    S.floors = d.floors.slice(0, 4).map((fl) => ({ voxels: cleanVoxels(fl.v), rooms: cleanRooms(fl.rooms), stairs: cleanStairs(fl.stairs) }));
+    const cleanRoofs = (rs) => (Array.isArray(rs) ? rs : []).filter((rf) => rf && rf.shape && typeof rf.form === 'string' && typeof rf.rise === 'number')
+      .map((rf) => ({ id: rf.id || uid(), form: rf.form, shape: rf.shape, rise: rf.rise, cover: rf.cover || 'rcc', axis: rf.axis || 'x', cut: Array.isArray(rf.cut) ? rf.cut : [] }));
+    S.floors = d.floors.slice(0, 4).map((fl) => ({ voxels: cleanVoxels(fl.v), rooms: cleanRooms(fl.rooms), stairs: cleanStairs(fl.stairs), roofs: cleanRoofs(fl.roofs) }));
   } else {
     // Older files: one typical floor repeated `storeys` times.
     const base = { voxels: cleanVoxels(d.v), rooms: cleanRooms(d.rooms), stairs: [] };
@@ -2270,7 +2782,9 @@ function drawElevation(ctx, w, h, view, opts = {}) {
     maxV = Math.max(maxV, v); maxD = Math.max(maxD, d);
   }
   const parapetH = Math.round(0.9 / VOXEL_M);
-  const V = maxV + 1 + parapetH;
+  const roofTop = Math.max(0, ...S.floors.flatMap((fl, f) => (fl.roofs || []).map((rf) =>
+    f * storeyLevels() + S.ny + 1 + (rf.cut?.length ? 0 : 1) + rf.rise / VOXEL_M)));
+  const V = Math.max(maxV + 1 + parapetH, Math.ceil(roofTop) + 1);
   const margin = (opts.print ? Math.min(w, h) * 0.08 : 40);
   const labelW = 130 * fs, dimW = 50 * fs;               // level labels right, height dimension left
   const s = Math.max(2, Math.min((w - margin * 2 - labelW - dimW) / U, (h - margin * 2 - 60 * fs) / (V + 1)));
@@ -2335,6 +2849,7 @@ function drawElevation(ctx, w, h, view, opts = {}) {
     }
   }
 
+  drawRoofSilhouettes(ctx, view, X, Y, s, fs, at);
   if (sec) drawStairSection(ctx, X, Y, s, fs, zc);
 
   // ground line
@@ -2346,6 +2861,7 @@ function drawElevation(ctx, w, h, view, opts = {}) {
   ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
   const levels = S.floors.map((_, f) => [f * L + 1, `${f === 0 ? '±0.00' : '+' + (f * L * VOXEL_M).toFixed(2)}  ${FLOOR_SHORT[f]} FFL`]);
   levels.push([maxV + 1, `+${((maxV) * VOXEL_M).toFixed(2)}  TOP OF ROOF`]);
+  if (roofTop > maxV + 1.5) levels.push([roofTop, `+${((roofTop - 1) * VOXEL_M).toFixed(2)}  TOP OF DOME / RIDGE`]);
   for (const [v, label] of levels) {
     const y = Y(v), xr = X(U) + 8 * fs;
     ctx.strokeStyle = 'rgba(31,35,40,.35)'; ctx.lineWidth = 0.8 * fs; ctx.setLineDash([4 * fs, 3 * fs]);
@@ -2522,6 +3038,8 @@ const TOOL2D_HINTS = {
   cut: 'Drag a rectangle to remove everything in it on this floor — floor, walls and roof — e.g. for a terrace or setback. Then draw new walls.',
   slab: 'Drag a rectangle to add floor and roof slab on this floor — e.g. a balcony or an extension. Then add walls or a railing.',
   stairs: 'Drag a rectangle for a dog-legged staircase. Click a staircase to see its steps or remove it.',
+  shape: 'Round, oval, polygonal and bay shapes: set the size, then click to place the centre.',
+  roof: 'Domes, cones, spires and pitched roofs on this floor. Click a roof to edit it.',
   comment: 'Click the plan to pin a review comment for your team.',
 };
 

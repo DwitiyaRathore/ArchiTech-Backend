@@ -327,3 +327,7 @@ details[open] summary { margin-bottom: 8px; }
   .chip { max-width: 100%; }
   .hub { padding: 10px; }
 }
+
+#shapePanel h3, #roofPanel h3 { margin: 0 0 8px; font-size: 13px; }
+#shapePanel .dims, #roofPanel .dims { margin-bottom: 6px; }
+#shapePanel input, #roofPanel input[type=number] { border: 1px solid var(--line); border-radius: 6px; padding: 6px 4px; width: 100%; }
