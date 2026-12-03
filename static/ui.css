@@ -6,10 +6,10 @@
    ============================================================ */
 
 :root, [data-theme="light"] {
-  /* chosen palette, each colour on its own (no blending): light grey page (Gothic noir #D1D0D0),
+  /* chosen palette, each colour on its own (no blending): light steel-grey page (#C9D0D6),
      sky cards (Stormy morning #BDDDFC), white fields, icon chips and total card; blush and deep rose
      (Pastel garden #F0B8B8, #C75F71) as small highlights; black main buttons (Gothic noir) */
-  --bg: #D1D0D0;
+  --bg: #C9D0D6;
   --card: #BDDDFC;
   --card-line: rgba(20, 20, 20, .08);
   --field: #FFFFFF;
