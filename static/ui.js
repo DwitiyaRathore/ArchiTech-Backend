@@ -19,14 +19,70 @@ function store(key, value) {
 }
 const layoutChanged = () => requestAnimationFrame(() => window.dispatchEvent(new Event('architech:layout')));
 
-// ── Theme ──────────────────────────────────────────────
-function setTheme(t) {
-  root.dataset.theme = t;
-  store('architech.theme', t);
-  window.dispatchEvent(new Event('architech:theme'));
+// ── Colour theme and light / dark mode ─────────────────
+// The colours of each theme live in ui.css; this only switches data-palette / data-theme.
+const THEMES = [
+  { id: 'studio', name: 'Studio', note: 'Warm grey, white cards, slate accent', dots: ['#EEEEEC', '#FFFFFF', '#3E5C76', '#161616'] },
+  { id: 'noir', name: 'Gothic noir', note: 'Taupe, light grey, deep taupe, black', dots: ['#988686', '#D1D0D0', '#5C4E4E', '#000000'] },
+  { id: 'sky', name: 'Sky & rose', note: 'Sky page, white cards, blush and rose', dots: ['#BDDDFC', '#FFFFFF', '#F0B8B8', '#C75F71'] },
+  { id: 'steel', name: 'Steel & sky', note: 'Steel-grey page, sky cards, blush and rose', dots: ['#C9D0D6', '#BDDDFC', '#F0B8B8', '#C75F71'] },
+  { id: 'indigo', name: 'Indigo', note: 'Cool grey, white cards, indigo accent', dots: ['#ECEEF2', '#FFFFFF', '#5157D6', '#8A6CF0'] },
+];
+const MODES = [['light', 'Light'], ['dark', 'Dark'], ['auto', 'Auto']];
+const sysDark = matchMedia('(prefers-color-scheme: dark)');
+const themeChanged = () => window.dispatchEvent(new Event('architech:theme'));
+const currentMode = () => store('architech.theme') || 'auto';
+function applyMode() {
+  const m = currentMode();
+  root.dataset.theme = m === 'auto' ? (sysDark.matches ? 'dark' : 'light') : m;
 }
-const toggleTheme = () => setTheme(root.dataset.theme === 'dark' ? 'light' : 'dark');
+function setMode(m) {
+  if (m === 'auto') { try { localStorage.removeItem('architech.theme'); } catch { /* nothing saved */ } } else store('architech.theme', m);
+  applyMode(); renderThemeList(); themeChanged();
+}
+function setPalette(id) {
+  root.dataset.palette = id;
+  store('architech.palette', id);
+  renderThemeList(); themeChanged();
+}
+const toggleTheme = () => setMode(root.dataset.theme === 'dark' ? 'light' : 'dark');
 $('themeBtn').addEventListener('click', toggleTheme);
+sysDark.addEventListener('change', () => { if (currentMode() === 'auto') { applyMode(); themeChanged(); } });
+
+function renderThemeList() {
+  const list = $('themeList');
+  if (!list) return;
+  const cur = root.dataset.palette || 'studio';
+  const head = document.createElement('p');
+  head.className = 'theme-head'; head.textContent = 'Colour theme';
+  const items = THEMES.map((t) => {
+    const b = document.createElement('button');
+    b.dataset.keep = '1'; b.role = 'menuitemradio';
+    b.setAttribute('aria-checked', t.id === cur);
+    b.className = 'theme-item' + (t.id === cur ? ' on' : '');
+    const dots = document.createElement('span'); dots.className = 'theme-dots';
+    t.dots.forEach((c) => { const i = document.createElement('i'); i.style.background = c; dots.append(i); });
+    const txt = document.createElement('span'); txt.className = 'theme-txt';
+    const n = document.createElement('b'); n.textContent = t.name;
+    const d = document.createElement('small'); d.textContent = t.note;
+    txt.append(n, d);
+    b.append(dots, txt);
+    b.addEventListener('click', () => setPalette(t.id));
+    return b;
+  });
+  const seg = document.createElement('div');
+  seg.className = 'seg theme-mode'; seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'Light or dark');
+  MODES.forEach(([m, label]) => {
+    const b = document.createElement('button');
+    b.dataset.keep = '1'; b.textContent = label;
+    b.className = currentMode() === m ? 'active' : '';
+    b.setAttribute('aria-pressed', currentMode() === m);
+    b.addEventListener('click', () => setMode(m));
+    seg.append(b);
+  });
+  list.replaceChildren(head, ...items, seg);
+}
+renderThemeList();
 
 // ── Panels ─────────────────────────────────────────────
 // Desktop: panels are open unless closed. Phone: panels are drawers, closed unless opened.
@@ -104,8 +160,9 @@ new MutationObserver(syncChecks).observe($('checksCount'), { childList: true, ch
 
 // ── Menus close on an outside click or Escape ──────────
 document.addEventListener('click', (e) => {
+  if (!e.target.isConnected) return;   // the theme menu redraws itself on a pick; keep it open
   document.querySelectorAll('details.menu[open]').forEach((d) => {
-    if (!d.contains(e.target) || e.target.closest('.menu-list button, .menu-list a')) d.open = false;
+    if (!d.contains(e.target) || e.target.closest('.menu-list button:not([data-keep]), .menu-list a')) d.open = false;
   });
 });
 
@@ -175,7 +232,9 @@ function commands() {
     ['Download project file', 'File', click('#saveBtn')],
     ['Open project file…', 'File', click('#openBtn')],
     ['Save revision to the team workspace', 'Team', click('#saveRevBtn')],
-    [`Switch to ${root.dataset.theme === 'dark' ? 'light' : 'dark'} theme`, 'Appearance', toggleTheme],
+    [`Switch to ${root.dataset.theme === 'dark' ? 'light' : 'dark'} mode`, 'Appearance', toggleTheme],
+    ['Match the system light / dark setting', 'Appearance', () => setMode('auto')],
+    ...THEMES.map((t) => [`Theme: ${t.name}`, 'Appearance', () => setPalette(t.id)]),
   ];
   const floorSel = $('floorSel');
   if (floorSel && !$('floorPick').hidden) {
