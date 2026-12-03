@@ -6,9 +6,10 @@
    ============================================================ */
 
 :root, [data-theme="light"] {
-  /* chosen palette: sky-blue page (Stormy morning #BDDDFC), white cards, blush highlights and
-     deep rose accent (Pastel garden #F0B8B8, #C75F71), black main buttons (Gothic noir) */
-  --bg: #BDDDFC;
+  /* chosen palette: warm off-white page and white cards; sky blue (Stormy morning #BDDDFC) for icon
+     chips and the total card; blush and deep rose (Pastel garden #F0B8B8, #C75F71) as small
+     highlights; black main buttons (Gothic noir) */
+  --bg: #F1F0ED;
   --panel: #FFFFFF;
   --panel-2: #F3F5F8;
   --ink: #141414;
@@ -26,7 +27,7 @@
   --ok: #1F7A4A; --ok-bg: #E4F3EA;
   --warn: #B4462A; --warn-bg: #FBEAE4;
   --note-bg: #FFF8E8; --note-line: #F1E1BB; --note-ink: #6A4D14;
-  --stage: #F7F4F3;
+  --stage: #FAF8F7;
   --well: #EAF3FD;
   --chip: #BDDDFC;
   --chip-ink: #141414;
@@ -34,8 +35,8 @@
   --hero-b: #BDDDFC;
   --float: rgba(255, 255, 255, .86);
   --float-line: rgba(20, 20, 20, .07);
-  --shadow: 0 10px 30px -8px rgba(23, 48, 77, .22), 0 2px 6px rgba(23, 48, 77, .06);
-  --shadow-sm: 0 1px 2px rgba(23, 48, 77, .07), 0 2px 8px -2px rgba(23, 48, 77, .08);
+  --shadow: 0 10px 30px -8px rgba(20, 20, 20, .16), 0 2px 6px rgba(20, 20, 20, .05);
+  --shadow-sm: 0 1px 2px rgba(20, 20, 20, .06), 0 2px 8px -2px rgba(20, 20, 20, .07);
   --radius: 12px;
   --radius-lg: 18px;
   --ease: cubic-bezier(.2, .8, .2, 1);

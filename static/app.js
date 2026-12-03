@@ -1016,7 +1016,7 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 // 3D background and grid follow the light / dark theme.
-const THEME_3D = { light: { bg: 0xf7f4f3, grid: [0xe8b9bd, 0xf1d6d7] }, dark: { bg: 0x121820, grid: [0x2e3743, 0x1d242c] } };
+const THEME_3D = { light: { bg: 0xfaf8f7, grid: [0xe8b9bd, 0xf1d6d7] }, dark: { bg: 0x121820, grid: [0x2e3743, 0x1d242c] } };
 const theme3d = () => THEME_3D[document.documentElement.dataset.theme] || THEME_3D.light;
 renderer.setClearColor(theme3d().bg);
 view3d.appendChild(renderer.domElement);
