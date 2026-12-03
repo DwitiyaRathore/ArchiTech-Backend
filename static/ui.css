@@ -542,3 +542,19 @@ body.left-closed .edge-toggle.left, body.right-closed .edge-toggle.right { displ
 .total-bars { display: flex; align-items: flex-end; gap: 5px; height: 58px; margin-top: 12px; }
 .total-bars:empty { display: none; }
 .total-bars i { flex: 1; min-width: 5px; border-radius: 6px 6px 3px 3px; background: var(--hero-ink); }
+
+.drawbar .dims-check { margin: 0 6px 0 2px; font-size: 12.5px; font-weight: 600; gap: 6px; }
+
+/* ── Drawings PDF dialog ───────────────────────────── */
+.pdf-dialog {
+  width: min(440px, calc(100vw - 24px)); border: 1px solid var(--line); border-radius: 20px; padding: 20px;
+  background: var(--panel); color: var(--ink); box-shadow: var(--shadow);
+}
+.pdf-dialog[open] { animation: pop .18s var(--ease); }
+.pdf-dialog::backdrop { background: rgba(10, 12, 16, .32); backdrop-filter: blur(3px); }
+.pdf-dialog h3 { margin: 0 0 4px; font-size: 16px; }
+.pdf-dialog .dims { margin: 14px 0 6px; }
+.pdf-dialog select { background: var(--field); border-radius: 10px; }
+.pdf-dialog .note.ok { color: var(--ok); }
+.pdf-dialog .note.warn { color: var(--warn); }
+.pdf-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }

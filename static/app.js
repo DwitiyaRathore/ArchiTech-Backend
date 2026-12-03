@@ -64,6 +64,7 @@ const S = {
   paintType: 'wall',
   tool2d: 'room',
   showRoof: true,
+  showDims: (() => { try { return localStorage.getItem('architech.dims') !== 'off'; } catch { return true; } })(),
   look: (() => { try { return localStorage.getItem('architech.look') || 'smooth'; } catch { return 'smooth'; } })(),
   cutLevel: 11,
   selectedRoom: null,
@@ -1344,8 +1345,8 @@ function planCells(vox = S.voxels) {
   return cells;
 }
 
-function layoutFor(w, h, margin) {
-  const s = Math.max(4, Math.min((w - margin * 2) / S.nx, (h - margin * 2) / S.nz));
+function layoutFor(w, h, margin, fixedS = null) {
+  const s = fixedS || Math.max(4, Math.min((w - margin * 2) / S.nx, (h - margin * 2) / S.nz));
   return { s, ox: (w - s * S.nx) / 2, oy: (h - s * S.nz) / 2 };
 }
 
@@ -1354,9 +1355,10 @@ function layoutFor(w, h, margin) {
  * opts: { print: bool, selected: id, drag: rect, hover: [x,z] }
  */
 function drawPlan(ctx, w, h, opts = {}) {
-  const margin = opts.print ? Math.min(w, h) * 0.09 : 64;
-  const fs = opts.print ? w / 900 : 1;   // scale text and strokes for high-res print
-  const L = layoutFor(w, h, margin);
+  // room around the plan for the dimension chains and the section marks
+  const fs = opts.fs ?? (opts.print ? w / 900 : 1);   // scale text and strokes for high-res print
+  const margin = (DIM.mark + 14) * fs;
+  const L = layoutFor(w, h, margin, opts.fixedS);
   const { s, ox, oy } = L;
   const cells = planCells();
   const X = (x) => ox + x * s, Y = (z) => oy + z * s;
@@ -1493,7 +1495,8 @@ function drawPlan(ctx, w, h, opts = {}) {
     if (outer) {
       // outside the building, next to the opening
       const out = op.dir[0] ? [0, z0 < S.nz / 2 ? -1 : 1] : [x0 < S.nx / 2 ? -1 : 1, 0];
-      ctx.fillText(marks[i], cx + out[0] * s * 1.1, cz + out[1] * s * 1.1);
+      const d = Math.min(s * 1.1, s * 0.5 + 15 * fs);
+      ctx.fillText(marks[i], cx + out[0] * d, cz + out[1] * d);
     } else if (marks[i]) {
       // inside: on the opening itself, on a small tag so it never sits on a room label
       const tw = ctx.measureText(marks[i]).width + 6 * fs, th = clamp(s * 0.55, 8, 12) * fs + 4 * fs;
@@ -1525,8 +1528,8 @@ function drawPlan(ctx, w, h, opts = {}) {
   }
 
   drawSectionMarker(ctx, X, Y, s, fs);
-  drawDimensions(ctx, L, fs);
-  drawNorthAndScale(ctx, w, h, L, fs);
+  drawDimensions(ctx, L, fs, opts.print || S.showDims !== false);
+  drawNorthAndScale(ctx, w, h, L, fs, opts.scaleLabel);
   ctx.restore();
   return L;
 }
@@ -1601,39 +1604,109 @@ function drawRoomLabel(ctx, r, X, Y, s, fs = 1) {
   }
 }
 
-function drawDimensions(ctx, { s, ox, oy }, fs = 1) {
-  const w = S.nx * s, h = S.nz * s;
-  const off = 28 * fs;
-  ctx.strokeStyle = '#555';
-  ctx.fillStyle = '#333';
-  ctx.lineWidth = fs;
-  ctx.font = `600 ${12 * fs}px Inter, sans-serif`;
-  // top: length
-  const ty = oy - off;
-  line(ctx, ox, ty, ox + w, ty);
-  tick(ctx, ox, ty, fs); tick(ctx, ox + w, ty, fs);
-  line(ctx, ox, ty - 6 * fs, ox, oy - 4 * fs); line(ctx, ox + w, ty - 6 * fs, ox + w, oy - 4 * fs);
-  ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
-  ctx.fillText(`${m(S.nx)} m`, ox + w / 2, ty - 4 * fs);
-  // left: width
-  const lx = ox - off;
-  line(ctx, lx, oy, lx, oy + h);
-  tick(ctx, lx, oy, fs); tick(ctx, lx, oy + h, fs);
-  line(ctx, lx - 6 * fs, oy, ox - 4 * fs, oy); line(ctx, lx - 6 * fs, oy + h, ox - 4 * fs, oy + h);
+// ── Dimension chains ────────────────────────────────────────
+// Distances of the drawing: from the building's outer faces. For each side the
+// face is scanned cell by cell; a new segment starts wherever the face steps in or
+// out or a door / window starts or ends. Positions are cell boundaries (blocks).
+const DIM = { t1: 34, t2: 58, mark: 84 };          // offsets outside the building (px at fs = 1)
+function dimChains(cells) {
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (const [ck, t] of cells) {
+    if (t === 'floor') continue;
+    const [x, z] = ck.split(',').map(Number);
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z);
+  }
+  if (x0 === Infinity) return null;
+  const b = { x0, x1, z0, z1 };
+  const kindAt = (x, z) => { const t = cells.get(x + ',' + z); return !t || t === 'floor' ? null : (t === 'wall' ? 'w' : 'o'); };
+  const side = (name) => {
+    const horiz = name === 'top' || name === 'bottom';
+    const [a0, a1] = horiz ? [x0, x1] : [z0, z1];
+    const [c0, c1, step] = name === 'top' ? [z0, z1, 1] : name === 'bottom' ? [z1, z0, -1] : name === 'left' ? [x0, x1, 1] : [x1, x0, -1];
+    const face = [], kind = [];
+    for (let a = a0; a <= a1; a++) {
+      let f = null, k = null;
+      for (let c = c0; step > 0 ? c <= c1 : c >= c1; c += step) {
+        const kk = horiz ? kindAt(a, c) : kindAt(c, a);
+        if (kk) { f = c; k = kk; break; }
+      }
+      face.push(f); kind.push(k);
+    }
+    const breaks = [a0];
+    for (let i = 1; i < face.length; i++) if (face[i] !== face[i - 1] || kind[i] !== kind[i - 1]) breaks.push(a0 + i);
+    breaks.push(a1 + 1);
+    // where each break meets the building (the face nearest the dimension line)
+    const meet = breaks.map((p) => {
+      const near = [face[p - 1 - a0], face[p - a0]].filter((v) => v != null);
+      if (!near.length) return null;
+      return step > 0 ? Math.min(...near) : Math.max(...near) + 1;
+    });
+    return { breaks, meet };
+  };
+  return { b, top: side('top'), bottom: side('bottom'), left: side('left'), right: side('right') };
+}
+const dimText = (cells) => (cells * VOXEL_M).toFixed(2);
+
+function drawDimensions(ctx, { s, ox, oy }, fs = 1, show = true) {
+  const X = (x) => ox + x * s, Y = (z) => oy + z * s;
+  const ch = dimChains(planCells());
   ctx.save();
-  ctx.translate(lx - 4 * fs, oy + h / 2);
-  ctx.rotate(-Math.PI / 2);
-  ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
-  ctx.fillText(`${m(S.nz)} m`, 0, 0);
-  ctx.restore();
-  // FRONT marker
+  if (ch && show) {
+    const { b } = ch;
+    ctx.strokeStyle = '#555'; ctx.fillStyle = '#333'; ctx.lineWidth = fs;
+    const chain = (name, breaks, meet, off, big) => {
+      const horiz = name === 'top' || name === 'bottom';
+      const at = name === 'top' ? Y(b.z0) - off * fs : name === 'bottom' ? Y(b.z1 + 1) + off * fs
+        : name === 'left' ? X(b.x0) - off * fs : X(b.x1 + 1) + off * fs;
+      const P = (p) => (horiz ? X(p) : Y(p));
+      const first = P(breaks[0]), last = P(breaks[breaks.length - 1]);
+      if (horiz) line(ctx, first, at, last, at); else line(ctx, at, first, at, last);
+      ctx.font = `${big ? 700 : 600} ${11 * fs}px Inter, sans-serif`;
+      breaks.forEach((p, i) => {
+        const q = P(p);
+        if (horiz) tick(ctx, q, at, fs); else tick(ctx, at, q, fs);
+        // extension line from the building face to just past the dimension line
+        const m0 = meet ? meet[i] : null;
+        if (m0 != null) {
+          const face = horiz ? Y(m0) : X(m0), dir = Math.sign(at - face);
+          if (horiz) line(ctx, q, face + dir * 3 * fs, q, at + dir * 5 * fs);
+          else line(ctx, face + dir * 3 * fs, q, at + dir * 5 * fs, q);
+        }
+        if (i === breaks.length - 1) return;
+        const len = breaks[i + 1] - p, mid = (P(p) + P(breaks[i + 1])) / 2, room = Math.abs(P(breaks[i + 1]) - q);
+        const txt = dimText(len), tw = ctx.measureText(txt).width;
+        const lift = tw + 4 * fs > room ? (i % 2 ? 13 : 1) * fs : fs;   // tight segments alternate height
+        const outward = name === 'top' || name === 'left' ? -1 : 1;
+        ctx.save();
+        if (horiz) {
+          ctx.textAlign = 'center'; ctx.textBaseline = outward < 0 ? 'bottom' : 'top';
+          ctx.fillText(txt, mid, at + outward * (3 * fs + lift - fs));
+        } else {
+          ctx.translate(at + outward * (3 * fs + lift - fs), mid); ctx.rotate(-Math.PI / 2);
+          ctx.textAlign = 'center'; ctx.textBaseline = outward < 0 ? 'bottom' : 'top';
+          ctx.fillText(txt, 0, 0);
+        }
+        ctx.restore();
+      });
+    };
+    for (const name of ['top', 'bottom', 'left', 'right']) {
+      const c = ch[name];
+      if (c.breaks.length > 2) chain(name, c.breaks, c.meet, DIM.t1, false);
+    }
+    // overall lengths on the top and left
+    chain('top', [b.x0, b.x1 + 1], null, DIM.t2, true);
+    chain('left', [b.z0, b.z1 + 1], null, DIM.t2, true);
+  }
+  // FRONT marker below everything on the bottom side
+  const yb = ch ? Y(ch.b.z1 + 1) : oy + S.nz * s;
   ctx.font = `600 ${11 * fs}px Inter, sans-serif`;
   ctx.fillStyle = '#888';
   ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-  ctx.fillText('FRONT', ox + w / 2, oy + h + s * 1.8 + 4 * fs);
+  ctx.fillText('FRONT', ox + (S.nx * s) / 2, yb + (show && ch ? DIM.t1 + 16 : 10) * fs);
+  ctx.restore();
 }
 
-function drawNorthAndScale(ctx, W, H, { s }, k = 1) {
+function drawNorthAndScale(ctx, W, H, { s }, k = 1, scaleLabel = '') {
   // north arrow (top of plan = back = north)
   const nx = W - 34 * k, ny = 40 * k;
   ctx.fillStyle = '#1f2328';
@@ -1659,6 +1732,10 @@ function drawNorthAndScale(ctx, W, H, { s }, k = 1) {
   ctx.fillText(`0`, sx, sy - 2);
   ctx.textAlign = 'right';
   ctx.fillText(`${segs} m`, sx + segs * metre, sy - 2);
+  if (scaleLabel) {
+    ctx.font = `700 ${11 * k}px Inter, sans-serif`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(scaleLabel, sx + segs * metre + 10 * k, sy + 3 * k);
+  }
 }
 
 function line(ctx, x1, y1, x2, y2) { ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); }
@@ -2442,7 +2519,7 @@ function titleBlock(doc, x, y, w, h, sheet = null) {
     ['Rev / status', info.rev ? `Rev ${info.rev}${info.dirty ? ' (unsaved)' : ''} - ${info.status}` : 'Local draft'],
     ['Architect', info.architect], ['Structural engineer', info.engineer], ['Prepared by', info.prepared_by],
     ['Checked by', info.checked_by], ['Approved by', info.approved_by],
-    ['Scale / date', `NTS  ·  ${new Date().toLocaleDateString('en-IN')}`],
+    ['Scale / date', `${sheet?.scale || 'NTS'}  ·  ${new Date().toLocaleDateString('en-IN')}`],
   ];
   const cols = 6, cw = w / cols, ch = h / 2;
   doc.setDrawColor(120); doc.setLineWidth(0.3);
@@ -2456,28 +2533,47 @@ function titleBlock(doc, x, y, w, h, sheet = null) {
   });
 }
 
+// ── Sheets: paper sizes and true-scale plans ────────────────
+// Landscape sheet sizes (mm) and render density (px per mm; lower on big sheets to keep memory sane).
+const PAPER = { a4: [297, 210, 8], a3: [420, 297, 6], a2: [594, 420, 4.5], a1: [841, 594, 3.5] };
+const PDF_TEXT_MM = 0.211;          // canvas text px per paper px, so 11 px text prints at about 2.3 mm
+const SHEET = { top: 31, strip: 20 };
+// Where the plan image goes on a sheet, and whether the plan fits at 1:scale.
+function plotArea(paper) {
+  const [W, H] = PAPER[paper];
+  return { W, H, w: W * 0.64, h: H - SHEET.top - 16 - SHEET.strip - 3 };
+}
+function plotFit(paper, scale) {
+  const a = plotArea(paper);
+  if (!scale) return { ok: true, ...a };
+  const mm = (VOXEL_M * 1000) / scale;                         // mm on paper per block
+  const pad = 2 * (DIM.mark + 14) * PDF_TEXT_MM;              // dimension chains and section marks
+  const need = [S.nx * mm + pad, S.nz * mm + pad];
+  return { ok: need[0] <= a.w && need[1] <= a.h, need, ...a };
+}
+
 // One drawing sheet per floor, then elevations and the section.
-function addPlanPages(doc, { first = false } = {}) {
+function addPlanPages(doc, { first = false, paper = 'a4', scale = null } = {}) {
   const keep = S.floor;
   S.floors.forEach((_, f) => {
     S.floor = f;
-    addPlanPage(doc, { first: first && f === 0 });
+    addPlanPage(doc, { first: first && f === 0, paper, scale });
   });
   S.floor = keep;
-  addElevationPages(doc);
+  addElevationPages(doc, paper);
 }
 
-function addElevationPages(doc) {
-  const pxPerMm = 7;
+function addElevationPages(doc, paper = 'a4') {
+  const pxPerMm = Math.min(7, PAPER[paper][2]);
   const render = (view, wmm, hmm) => {
     const c = document.createElement('canvas');
     c.width = Math.round(wmm * pxPerMm); c.height = Math.round(hmm * pxPerMm);
-    drawElevation(c.getContext('2d'), c.width, c.height, view, { print: true });
+    drawElevation(c.getContext('2d'), c.width, c.height, view, { print: true, fs: pxPerMm * PDF_TEXT_MM * 1.1 });
     return c.toDataURL('image/png');
   };
   const strip = 20;
   // Sheet 1: four elevations
-  doc.addPage('a4', 'landscape');
+  doc.addPage(paper, 'landscape');
   let W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight();
   let top = pdfHeader(doc, 'Elevations');
   const gw = (W - 28 - 6) / 2, gh = (H - top - 16 - strip - 3 - 6) / 2;
@@ -2488,7 +2584,7 @@ function addElevationPages(doc) {
   });
   titleBlock(doc, 14, H - 12 - strip, W - 28, strip, { title: 'Elevations', code: 'EL' });
   // Sheet 2: section A–A
-  doc.addPage('a4', 'landscape');
+  doc.addPage(paper, 'landscape');
   W = doc.internal.pageSize.getWidth(); H = doc.internal.pageSize.getHeight();
   top = pdfHeader(doc, 'Section A-A');
   const sw = W - 28, sh = H - top - 16 - strip - 3;
@@ -2500,18 +2596,27 @@ function addElevationPages(doc) {
   titleBlock(doc, 14, H - 12 - strip, W - 28, strip, { title: 'Section A-A', code: 'SC' });
 }
 
-function addPlanPage(doc, { first = false } = {}) {
-  if (!first) doc.addPage('a4', 'landscape');
+function addPlanPage(doc, { first = false, paper = 'a4', scale = null } = {}) {
+  if (!first) doc.addPage(paper, 'landscape');
   const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight();
   const top = pdfHeader(doc, `${FLOOR_NAMES[S.floor]} Plan${S.storeys > 1 ? ` (${storeyName(S.storeys)})` : ''}`);
 
-  const strip = 20;                                    // title block height (mm)
-  const imgWmm = W * 0.64, imgHmm = H - top - 16 - strip - 3;
-  titleBlock(doc, 14, H - 12 - strip, W - 28, strip);
-  const pxPerMm = 8;
+  const strip = SHEET.strip;                           // title block height (mm)
+  const area = plotArea(paper);
+  const imgWmm = area.w, imgHmm = area.h;
+  const fit = plotFit(paper, scale);
+  const trueScale = scale && fit.ok;
+  const scaleLabel = trueScale ? `1:${scale} @ ${paper.toUpperCase()}` : 'NTS';
+  titleBlock(doc, 14, H - 12 - strip, W - 28, strip, { scale: scaleLabel });
+  const pxPerMm = PAPER[paper][2];
   const c = document.createElement('canvas');
   c.width = Math.round(imgWmm * pxPerMm); c.height = Math.round(imgHmm * pxPerMm);
-  drawPlan(c.getContext('2d'), c.width, c.height, { print: true });
+  // true scale: one block is exactly (300 mm / scale) on paper, because the image is placed at imgWmm
+  drawPlan(c.getContext('2d'), c.width, c.height, {
+    print: true, fs: pxPerMm * PDF_TEXT_MM,
+    fixedS: trueScale ? ((VOXEL_M * 1000) / scale) * pxPerMm : null,
+    scaleLabel: trueScale ? `SCALE 1:${scale}` : '',
+  });
   doc.addImage(c.toDataURL('image/png'), 'PNG', 14, top, imgWmm, imgHmm);
   doc.setDrawColor(227, 224, 218);
   doc.rect(14, top, imgWmm, imgHmm);
@@ -2567,14 +2672,224 @@ function addPlanPage(doc, { first = false } = {}) {
   });
 }
 
-async function exportPlanPdf() {
+async function exportPlanPdf({ paper = 'a4', scale = null } = {}) {
   const jsPDF = pdfLib(); if (!jsPDF) return;
   clearTimeout(estimateTimer);
   await refreshEstimate();
-  const doc = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'landscape' });
-  addPlanPages(doc, { first: true });
+  const doc = new jsPDF({ unit: 'mm', format: paper, orientation: 'landscape' });
+  addPlanPages(doc, { first: true, paper, scale });
   pdfFooters(doc);
-  doc.save(`${slug()}-floor-plan.pdf`);
+  doc.save(`${slug()}-drawings-${scale ? '1-' + scale : 'nts'}-${paper}.pdf`);
+}
+
+// ── DXF export: plans for AutoCAD, SketchUp, Revit, LibreCAD ──
+// AutoCAD R12 ASCII (the most widely readable DXF), drawn in millimetres at 1:1.
+// Floors sit side by side. Layers follow the usual A- names so they map onto office standards.
+const DXF_LAYERS = [
+  ['A-WALL', 7], ['A-GLAZ', 4], ['A-DOOR', 30], ['A-AREA', 8], ['A-AREA-IDEN', 3],
+  ['A-STRS', 6], ['A-ROOF', 9], ['A-ANNO-DIMS', 1], ['A-ANNO-TEXT', 7],
+];
+// Outline of a room / roof shape as points (in blocks), matching shapePath().
+function shapeOutline(sh) {
+  if (sh.kind === 'rect') { const [x0, z0, x1, z1] = shapeBounds(sh); return [[x0, z0], [x1 + 1, z0], [x1 + 1, z1 + 1], [x0, z1 + 1]]; }
+  const rot = ((sh.rot || 0) * Math.PI) / 180, pts = [];
+  if (sh.kind === 'ellipse') { for (let i = 0; i < 64; i++) { const a = (2 * Math.PI * i) / 64; pts.push([sh.cx + Math.cos(a) * sh.rx, sh.cz + Math.sin(a) * sh.rz]); } return pts; }
+  if (sh.kind === 'semicircle') { for (let i = 0; i <= 32; i++) { const a = rot - Math.PI / 2 + (Math.PI * i) / 32; pts.push([sh.cx + Math.cos(a) * sh.r, sh.cz + Math.sin(a) * sh.r]); } return pts; }
+  for (let i = 0; i < sh.sides; i++) { const a = rot + (2 * Math.PI * i) / sh.sides; pts.push([sh.cx + Math.cos(a) * sh.r, sh.cz + Math.sin(a) * sh.r]); }
+  return pts;
+}
+
+function buildDxf() {
+  const MM = VOXEL_M * 1000;                          // mm per block
+  const ents = [];
+  const ext = [Infinity, Infinity, -Infinity, -Infinity];
+  const f1 = (v) => String(Math.round(v * 10) / 10);
+  const seen = (x, y) => { ext[0] = Math.min(ext[0], x); ext[1] = Math.min(ext[1], y); ext[2] = Math.max(ext[2], x); ext[3] = Math.max(ext[3], y); };
+  const put = (...p) => { for (const v of p) ents.push(v); };
+  const LINE = (ly, x1, y1, x2, y2) => { seen(x1, y1); seen(x2, y2); put(0, 'LINE', 8, ly, 10, f1(x1), 20, f1(y1), 30, 0, 11, f1(x2), 21, f1(y2), 31, 0); };
+  const ARC = (ly, cx, cy, r, a0, a1) => { seen(cx - r, cy - r); seen(cx + r, cy + r); put(0, 'ARC', 8, ly, 10, f1(cx), 20, f1(cy), 30, 0, 40, f1(r), 50, f1(a0), 51, f1(a1)); };
+  const TEXT = (ly, x, y, h, text, rot = 0) => {
+    seen(x, y);
+    put(0, 'TEXT', 8, ly, 10, f1(x), 20, f1(y), 30, 0, 40, f1(h), 1, t(text).replace(/[^\x20-\x7e]/g, ''), 50, f1(rot), 72, 1, 73, 2, 11, f1(x), 21, f1(y), 31, 0);
+  };
+  const PLINE = (ly, pts) => {
+    put(0, 'POLYLINE', 8, ly, 66, 1, 70, 1, 10, 0, 20, 0, 30, 0);
+    for (const [x, y] of pts) { seen(x, y); put(0, 'VERTEX', 8, ly, 10, f1(x), 20, f1(y), 30, 0); }
+    put(0, 'SEQEND', 8, ly);
+  };
+
+  const keep = S.floor;
+  let offX = 0;
+  S.floors.forEach((fl, f) => {
+    S.floor = f;
+    const cells = planCells();
+    const PX = (x) => offX + x * MM, PY = (z) => (S.nz - z) * MM;    // DXF y points up
+    const L = (ly, x1, z1, x2, z2) => LINE(ly, PX(x1), PY(z1), PX(x2), PY(z2));
+
+    // walls: the outline of the wall cells, merged into long lines (openings leave jambs)
+    const isWall = (x, z) => cells.get(x + ',' + z) === 'wall';
+    const hE = new Map(), vE = new Map();
+    const addE = (m, k, v) => { if (!m.has(k)) m.set(k, []); m.get(k).push(v); };
+    for (const [ck, ty] of cells) {
+      if (ty !== 'wall') continue;
+      const [x, z] = ck.split(',').map(Number);
+      if (!isWall(x, z - 1)) addE(hE, z, x);
+      if (!isWall(x, z + 1)) addE(hE, z + 1, x);
+      if (!isWall(x - 1, z)) addE(vE, x, z);
+      if (!isWall(x + 1, z)) addE(vE, x + 1, z);
+    }
+    const runs = (list) => {
+      const v = [...new Set(list)].sort((a, b) => a - b), out = [];
+      let a = v[0], b = v[0] + 1;
+      for (const u of v.slice(1)) { if (u === b) b++; else { out.push([a, b]); a = u; b = u + 1; } }
+      out.push([a, b]);
+      return out;
+    };
+    for (const [z, xs] of hE) for (const [a, b] of runs(xs)) L('A-WALL', a, z, b, z);
+    for (const [x, zs] of vE) for (const [a, b] of runs(zs)) L('A-WALL', x, a, x, b);
+
+    // doors (leaf and swing) and windows (frame faces and glass line), with their marks
+    for (const op of listOpenings()) {
+      const [x0, z0] = op.cells[0], [x1, z1] = op.cells[op.cells.length - 1];
+      const horiz = op.dir[0] !== 0, n = op.cells.length, r = n * MM;
+      const mark = openingInfo(op)?.mark;
+      if (op.type === 'window') {
+        if (horiz) { L('A-GLAZ', x0, z0, x1 + 1, z0); L('A-GLAZ', x0, z0 + 1, x1 + 1, z0 + 1); L('A-GLAZ', x0, z0 + 0.5, x1 + 1, z0 + 0.5); }
+        else { L('A-GLAZ', x0, z0, x0, z1 + 1); L('A-GLAZ', x0 + 1, z0, x0 + 1, z1 + 1); L('A-GLAZ', x0 + 0.5, z0, x0 + 0.5, z1 + 1); }
+      } else if (horiz) {
+        const inward = z0 >= S.nz / 2 ? -1 : 1;                       // same swing as the plan
+        const hz = inward < 0 ? z0 : z0 + 1;
+        LINE('A-DOOR', PX(x0), PY(hz), PX(x0), PY(hz + inward * n));
+        if (inward < 0) ARC('A-DOOR', PX(x0), PY(hz), r, 0, 90); else ARC('A-DOOR', PX(x0), PY(hz), r, 270, 360);
+      } else {
+        const inward = x0 >= S.nx / 2 ? -1 : 1;
+        const hx = inward < 0 ? x0 : x0 + 1;
+        LINE('A-DOOR', PX(hx), PY(z0), PX(hx + inward * n), PY(z0));
+        if (inward > 0) ARC('A-DOOR', PX(hx), PY(z0), r, 270, 360); else ARC('A-DOOR', PX(hx), PY(z0), r, 180, 270);
+      }
+      if (mark) {
+        const cx = (x0 + x1 + 1) / 2, cz = (z0 + z1 + 1) / 2;
+        const outer = op.cells.some(([x, z]) => x === 0 || z === 0 || x === S.nx - 1 || z === S.nz - 1);
+        const out = !outer ? [0, 0] : horiz ? [0, z0 < S.nz / 2 ? -1.6 : 1.6] : [x0 < S.nx / 2 ? -1.6 : 1.6, 0];
+        TEXT(op.type === 'door' ? 'A-DOOR' : 'A-GLAZ', PX(cx + out[0]), PY(cz + out[1]), 180, mark);
+      }
+    }
+
+    // rooms: outline, name and area
+    for (const r of fl.rooms || []) {
+      const pts = r.shape ? shapeOutline(r.shape) : [[r.x0, r.z0], [r.x1 + 1, r.z0], [r.x1 + 1, r.z1 + 1], [r.x0, r.z1 + 1]];
+      PLINE('A-AREA', pts.map(([x, z]) => [PX(x), PY(z)]));
+      const cx = r.shape?.cx ?? (r.x0 + r.x1 + 1) / 2, cz = r.shape?.cz ?? (r.z0 + r.z1 + 1) / 2;
+      const area = r.shape ? shapeArea(r.shape) : (r.x1 - r.x0 + 1) * (r.z1 - r.z0 + 1) * CELL_AREA;
+      TEXT('A-AREA-IDEN', PX(cx), PY(cz) + 160, 250, String(r.name || 'Room').toUpperCase());
+      TEXT('A-AREA-IDEN', PX(cx), PY(cz) - 220, 170, `${area.toFixed(1)} m2`);
+    }
+
+    // stairs: outline, flight divider, landing edge and treads (as on the plan)
+    for (const st of fl.stairs || []) {
+      const g = stairGeom(st);
+      PLINE('A-STRS', [[st.x0, st.z0], [st.x1 + 1, st.z0], [st.x1 + 1, st.z1 + 1], [st.x0, st.z1 + 1]].map(([x, z]) => [PX(x), PY(z)]));
+      const at = (u) => (g.alongX ? st.x0 + u : st.z1 + 1 - u);
+      const mid = g.alongX ? (st.z0 + st.z1 + 1) / 2 : (st.x0 + st.x1 + 1) / 2;
+      if (g.alongX) { L('A-STRS', st.x0, mid, at(g.run), mid); L('A-STRS', at(g.run), st.z0, at(g.run), st.z1 + 1); }
+      else { L('A-STRS', mid, st.z1 + 1, mid, at(g.run)); L('A-STRS', st.x0, at(g.run), st.x1 + 1, at(g.run)); }
+      for (let i = 1; i < g.perFlight; i++) {
+        const p = at((g.run * i) / g.perFlight);
+        if (g.alongX) L('A-STRS', p, st.z0, p, st.z1 + 1); else L('A-STRS', st.x0, p, st.x1 + 1, p);
+      }
+      TEXT('A-STRS', PX(g.alongX ? at(1.2) : (st.x0 + mid) / 2), PY(g.alongX ? (mid + st.z1 + 1) / 2 : at(1.2)), 150, 'UP');
+    }
+
+    // roof forms on this floor: their outline
+    for (const rf of fl.roofs || []) PLINE('A-ROOF', shapeOutline(rf.shape).map(([x, z]) => [PX(x), PY(z)]));
+
+    // dimension chains, the same as on the plan (lines, ticks and text in mm)
+    const ch = dimChains(cells);
+    if (ch) {
+      const { b } = ch, T1 = 700, T2 = 1300, tk = 120;
+      const chain = (name, breaks, meet, off) => {
+        const horiz = name === 'top' || name === 'bottom';
+        const at = name === 'top' ? PY(b.z0) + off : name === 'bottom' ? PY(b.z1 + 1) - off
+          : name === 'left' ? PX(b.x0) - off : PX(b.x1 + 1) + off;
+        const P = (p) => (horiz ? PX(p) : PY(p));
+        const a0 = P(breaks[0]), a1 = P(breaks[breaks.length - 1]);
+        if (horiz) LINE('A-ANNO-DIMS', a0, at, a1, at); else LINE('A-ANNO-DIMS', at, a0, at, a1);
+        breaks.forEach((p, i) => {
+          const q = P(p);
+          if (horiz) LINE('A-ANNO-DIMS', q - tk, at - tk, q + tk, at + tk); else LINE('A-ANNO-DIMS', at - tk, q - tk, at + tk, q + tk);
+          const m0 = meet ? meet[i] : null;
+          if (m0 != null) {
+            const face = horiz ? PY(m0) : PX(m0), dir = Math.sign(at - face);
+            if (horiz) LINE('A-ANNO-DIMS', q, face + dir * 100, q, at + dir * 150);
+            else LINE('A-ANNO-DIMS', face + dir * 100, q, at + dir * 150, q);
+          }
+          if (i === breaks.length - 1) return;
+          const mid = (q + P(breaks[i + 1])) / 2, txt = dimText(breaks[i + 1] - p);
+          const outward = name === 'top' || name === 'right' ? 1 : -1;
+          if (horiz) TEXT('A-ANNO-DIMS', mid, at + outward * 180, 180, txt);
+          else TEXT('A-ANNO-DIMS', at + outward * 180, mid, 180, txt, 90);
+        });
+      };
+      for (const name of ['top', 'bottom', 'left', 'right']) if (ch[name].breaks.length > 2) chain(name, ch[name].breaks, ch[name].meet, T1);
+      chain('top', [b.x0, b.x1 + 1], null, T2);
+      chain('left', [b.z0, b.z1 + 1], null, T2);
+    }
+    TEXT('A-ANNO-TEXT', PX(S.nx / 2), PY(S.nz) - 2200, 400, `${FLOOR_NAMES[f]} plan`.toUpperCase());
+    offX += S.nx * MM + 8000;
+  });
+  S.floor = keep;
+
+  const out = [];
+  const add = (...p) => { for (const v of p) out.push(v); };
+  const [x0, y0, x1, y1] = ext.map((v) => (Number.isFinite(v) ? v : 0));
+  add(0, 'SECTION', 2, 'HEADER', 9, '$ACADVER', 1, 'AC1009', 9, '$INSUNITS', 70, 4,
+    9, '$EXTMIN', 10, f1(x0), 20, f1(y0), 30, 0, 9, '$EXTMAX', 10, f1(x1), 20, f1(y1), 30, 0, 0, 'ENDSEC');
+  add(0, 'SECTION', 2, 'TABLES');
+  add(0, 'TABLE', 2, 'LTYPE', 70, 1, 0, 'LTYPE', 2, 'CONTINUOUS', 70, 0, 3, 'Solid line', 72, 65, 73, 0, 40, '0.0', 0, 'ENDTAB');
+  add(0, 'TABLE', 2, 'LAYER', 70, DXF_LAYERS.length);
+  for (const [name, color] of DXF_LAYERS) add(0, 'LAYER', 2, name, 70, 0, 62, color, 6, 'CONTINUOUS');
+  add(0, 'ENDTAB');
+  add(0, 'TABLE', 2, 'STYLE', 70, 1, 0, 'STYLE', 2, 'STANDARD', 70, 0, 40, '0.0', 41, '1.0', 50, '0.0', 71, 0, 42, '2.5', 3, 'txt', 4, '', 0, 'ENDTAB');
+  add(0, 'ENDSEC');
+  add(0, 'SECTION', 2, 'ENTITIES', ...ents, 0, 'ENDSEC', 0, 'EOF');
+  return out.map(String).join('\r\n') + '\r\n';
+}
+
+function exportDxf() {
+  const blob = new Blob([buildDxf()], { type: 'application/dxf' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${slug()}-plans.dxf`;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+// The drawings PDF dialog: paper size and scale, with a live check that the plan fits.
+function pdfDialogState() {
+  return { paper: $('pdfPaper').value, scale: $('pdfScale').value === 'fit' ? null : Number($('pdfScale').value) };
+}
+function updatePdfDialog() {
+  const { paper, scale } = pdfDialogState();
+  const fit = plotFit(paper, scale);
+  const note = $('pdfFit');
+  if (!scale) { note.textContent = 'The plan is enlarged to fill the sheet. Drawings are marked NTS (not to scale).'; note.className = 'note'; $('pdfGo').disabled = false; return; }
+  if (fit.ok) {
+    note.textContent = `Fits: the plan prints at a true 1:${scale}, so 1 m = ${(1000 / scale).toFixed(scale > 100 ? 1 : 0)} mm on paper. Elevations and the section stay not to scale.`;
+    note.className = 'note ok'; $('pdfGo').disabled = false; return;
+  }
+  const bigger = Object.keys(PAPER).find((p) => plotFit(p, scale).ok);
+  const smaller = [50, 100, 200].find((sc) => sc > scale && plotFit(paper, sc).ok);
+  note.textContent = `Too big for ${paper.toUpperCase()} at 1:${scale}`
+    + (bigger || smaller ? ` — try ${[bigger && bigger.toUpperCase(), smaller && `1:${smaller}`].filter(Boolean).join(' or ')}.` : '.');
+  note.className = 'note warn'; $('pdfGo').disabled = true;
+}
+function openPdfDialog() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('architech.pdf') || 'null');
+    if (saved) { $('pdfPaper').value = saved.paper; $('pdfScale').value = saved.scale; }
+  } catch { /* defaults */ }
+  updatePdfDialog();
+  $('pdfDialog').showModal();
 }
 
 async function exportBoqPdf() {
@@ -2898,7 +3213,7 @@ const fade = (c, f) => c.map((v) => v + (248 - v) * f);
  * Draws walls, slabs, openings, parapets, floor levels and dimensions.
  */
 function drawElevation(ctx, w, h, view, opts = {}) {
-  const fs = opts.print ? w / 900 : 1;
+  const fs = opts.fs ?? (opts.print ? w / 900 : 1);
   const L = storeyLevels();
   const sec = view.kind === 'section';
   const zc = sec ? view.z : 0;
@@ -3066,7 +3381,7 @@ function drawSectionMarker(ctx, X, Y, s, fs) {
   ctx.save();
   ctx.strokeStyle = DRAW_ACCENT; ctx.lineWidth = 1.4 * fs; ctx.setLineDash([10 * fs, 4 * fs, 2 * fs, 4 * fs]);
   // markers sit outside the window marks and the side dimension line
-  const left = X(0) - 50 * fs, right = X(S.nx) + 34 * fs;
+  const left = X(0) - DIM.mark * fs, right = X(S.nx) + DIM.mark * fs;
   ctx.beginPath(); ctx.moveTo(left + 8 * fs, y); ctx.lineTo(right - 8 * fs, y); ctx.stroke(); ctx.setLineDash([]);
   for (const x of [left, right]) {
     ctx.fillStyle = DRAW_ACCENT;
@@ -3082,6 +3397,7 @@ function renderDrawingControls() {
   document.querySelectorAll('#drawMode button').forEach((b) => b.classList.toggle('active', b.dataset.mode === S.drawMode));
   $('elevSideWrap').hidden = S.drawMode !== 'elevation';
   $('secWrap').hidden = S.drawMode !== 'section';
+  $('dimsWrap').hidden = S.drawMode !== 'plan';
   const sel = $('secZ');
   const stairsZ = new Set();
   for (const fl of S.floors) for (const st of fl.stairs || []) stairsZ.add(Math.round((st.z0 + st.z1) / 2));
@@ -3258,6 +3574,12 @@ function initUI() {
   window.addEventListener('architech:layout', () => { resize3d(); renderPlan(); });
 
   $('showRoof').addEventListener('change', (e) => { S.showRoof = e.target.checked; rebuild3d(); });
+  $('showDims').checked = S.showDims;
+  $('showDims').addEventListener('change', (e) => {
+    S.showDims = e.target.checked;
+    try { localStorage.setItem('architech.dims', S.showDims ? 'on' : 'off'); } catch { /* not remembered */ }
+    renderPlan();
+  });
   $('lookSel').addEventListener('change', (e) => {
     S.look = e.target.value;
     try { localStorage.setItem('architech.look', S.look); } catch { /* not remembered */ }
@@ -3275,7 +3597,17 @@ function initUI() {
 
   $('undoBtn').addEventListener('click', undo);
   $('exportBoqBtn').addEventListener('click', exportBoqPdf);
-  $('exportPlanBtn').addEventListener('click', exportPlanPdf);
+  $('exportPlanBtn').addEventListener('click', openPdfDialog);
+  $('dxfBtn').addEventListener('click', exportDxf);
+  $('pdfPaper').addEventListener('change', updatePdfDialog);
+  $('pdfScale').addEventListener('change', updatePdfDialog);
+  $('pdfGo').addEventListener('click', (e) => {
+    e.preventDefault();
+    const st = pdfDialogState();
+    try { localStorage.setItem('architech.pdf', JSON.stringify({ paper: st.paper, scale: $('pdfScale').value })); } catch { /* not remembered */ }
+    $('pdfDialog').close();
+    exportPlanPdf(st);
+  });
   $('saveBtn').addEventListener('click', saveProjectFile);
   $('openBtn').addEventListener('click', () => $('openFile').click());
   $('openFile').addEventListener('change', async (e) => {

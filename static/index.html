@@ -64,7 +64,8 @@
         <div class="menu-list">
           <button id="openBtn" title="Open a project file from your computer">Open project file…</button>
           <button id="saveBtn" title="Download the project as a file">Download project file</button>
-          <button id="exportPlanBtn">Drawings PDF (plans, elevations, section)</button>
+          <button id="exportPlanBtn">Drawings PDF, to scale (plans, elevations, section)…</button>
+          <button id="dxfBtn">Drawings for CAD (DXF: AutoCAD, SketchUp, Revit)</button>
           <button id="csvBtn">Bill of quantities for Excel (CSV)</button>
           <a href="/static/legal.html" target="_blank" rel="noopener">Disclaimer &amp; notices</a>
         </div>
@@ -173,6 +174,7 @@
               <option value="left">Left side</option><option value="right">Right side</option></select>
           </label>
           <label id="secWrap" hidden><span class="sr">Section A–A</span><select id="secZ"></select></label>
+          <label class="check dims-check" id="dimsWrap" title="Dimension chains on the plan (always printed)"><input type="checkbox" id="showDims" checked> Dimensions</label>
         </div>
 
         <!-- 3D view controls (bottom-right) -->
@@ -374,6 +376,30 @@
     <input id="cmdkInput" placeholder="Search tools, views, floors, rooms, exports…" autocomplete="off" aria-label="Search commands">
     <ul id="cmdkList" role="listbox"></ul>
     <p class="cmdk-foot"><kbd>↑</kbd><kbd>↓</kbd> to move · <kbd>Enter</kbd> to run · <kbd>Esc</kbd> to close</p>
+  </dialog>
+
+  <!-- Drawings PDF: paper and scale -->
+  <dialog id="pdfDialog" class="pdf-dialog" aria-labelledby="pdfTitle">
+    <form method="dialog">
+      <h3 id="pdfTitle">Drawings PDF</h3>
+      <p class="note">Floor plans with dimensions, then elevations and section A–A.</p>
+      <div class="dims two">
+        <label>Paper
+          <select id="pdfPaper"><option value="a4">A4</option><option value="a3" selected>A3</option><option value="a2">A2</option><option value="a1">A1</option></select>
+        </label>
+        <label>Scale
+          <select id="pdfScale">
+            <option value="50">1:50</option><option value="100" selected>1:100</option><option value="200">1:200</option>
+            <option value="fit">Fit to sheet (not to scale)</option>
+          </select>
+        </label>
+      </div>
+      <p id="pdfFit" class="note" role="status"></p>
+      <div class="pdf-actions">
+        <button class="btn" value="cancel">Cancel</button>
+        <button class="btn primary" id="pdfGo" value="ok">Export PDF</button>
+      </div>
+    </form>
   </dialog>
 
   <dialog id="hubDialog" class="hub-dialog"></dialog>

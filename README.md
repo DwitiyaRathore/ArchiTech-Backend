@@ -35,11 +35,21 @@ Web-based 3D construction planning and material cost estimation.
    anti-skid, marble, granite, Kota, IPS), skirting, wall-tile height, paint (distemper, emulsion, premium) and
    ceiling (plain, POP or gypsum false ceiling) room by room; each room is priced separately.
 8. See a **stage-wise payment schedule** (foundation → finishing) for loans or contractor payments.
-9. Export a **Bill of Quantities PDF** (summary, payment schedule, materials, detailed BoQ, room finish schedule,
+9. **Drawings professionals can use**:
+   - **Dimension chains** on every plan: each side is dimensioned between corners, steps and door / window edges,
+     with overall lengths outside (toggle *Dimensions* on the plan; always printed).
+   - **To-scale drawings PDF**: pick A4, A3, A2 or A1 and 1:50, 1:100 or 1:200 (or fit to sheet). The dialog checks
+     that the plan fits and suggests a bigger sheet or smaller scale if not; plans print at true scale with the
+     scale in the title block and next to the scale bar. Elevations and the section are not to scale.
+   - **DXF for CAD** (File → Drawings for CAD): AutoCAD R12 DXF in millimetres at 1:1, readable by AutoCAD, SketchUp,
+     Revit, BricsCAD and LibreCAD. Floors side by side; layers A-WALL (wall outlines), A-GLAZ (windows), A-DOOR
+     (leaves and swings), A-AREA / A-AREA-IDEN (room outlines, names and areas), A-STRS (stairs), A-ROOF (roof
+     forms) and A-ANNO-DIMS (dimension chains); door and window marks match the schedule.
+10. Export a **Bill of Quantities PDF** (summary, payment schedule, materials, detailed BoQ, room finish schedule,
    door/window schedule, budget review, assumptions, disclaimer, one plan sheet per floor, elevations and section),
    the **drawings PDF** (plans, elevations, section), or a
    **CSV for Excel**.
-10. **Save / Open** the project as a file to share it with a contractor or keep a backup.
+11. **Save / Open** the project as a file to share it with a contractor or keep a backup.
 
 ### Workspace
 
