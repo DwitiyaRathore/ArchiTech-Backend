@@ -24,7 +24,7 @@ const TYPE_INFO = {
   window: { label: 'Window', color: '#9cc9de' },
   door:   { label: 'Door',   color: '#8a6e55' },
 };
-const DRAW_ACCENT = '#5157d6';   // selection, section marks and pins on drawings
+const DRAW_ACCENT = '#C75F71';   // selection, section marks and pins on drawings
 const ROOM_COLORS = ['#e9d9bf', '#b9e0d6', '#d3cbef', '#f1e2a6', '#c3d8f3', '#efc8c8', '#cde4b6', '#e3d3c6'];
 const STORE_KEY = 'architech.project.v1';
 
@@ -1016,7 +1016,7 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 // 3D background and grid follow the light / dark theme.
-const THEME_3D = { light: { bg: 0xe9ebef, grid: [0xc3c7ce, 0xd9dce1] }, dark: { bg: 0x12151a, grid: [0x343a45, 0x21252d] } };
+const THEME_3D = { light: { bg: 0xf0b8b8, grid: [0xd98f98, 0xe6a5a9] }, dark: { bg: 0x121820, grid: [0x2e3743, 0x1d242c] } };
 const theme3d = () => THEME_3D[document.documentElement.dataset.theme] || THEME_3D.light;
 renderer.setClearColor(theme3d().bg);
 view3d.appendChild(renderer.domElement);
@@ -1432,7 +1432,7 @@ function drawPlan(ctx, w, h, opts = {}) {
     const prev = S.tool2d === 'shape' ? currentShape(hx, hz) : roofFootprint(hx, hz);
     ctx.save();
     ctx.strokeStyle = S.tool2d === 'shape' && S.shapeOpts.action === 'cut' ? '#c0392b' : DRAW_ACCENT;
-    ctx.fillStyle = 'rgba(81,87,214,.08)'; ctx.lineWidth = 2; ctx.setLineDash([6, 4]);
+    ctx.fillStyle = 'rgba(199,95,113,.08)'; ctx.lineWidth = 2; ctx.setLineDash([6, 4]);
     shapePath(ctx, prev, X, Y, s); ctx.fill(); ctx.stroke();
     ctx.restore();
   }
@@ -1452,7 +1452,7 @@ function drawPlan(ctx, w, h, opts = {}) {
   // in-progress room rectangle
   if (opts.drag) {
     const d = normRect(opts.drag);
-    const tint = S.tool2d === 'cut' ? ['rgba(192,57,43,.18)', '#c0392b'] : S.tool2d === 'slab' ? ['rgba(47,125,79,.16)', '#2f7d4f'] : ['rgba(81,87,214,.12)', DRAW_ACCENT];
+    const tint = S.tool2d === 'cut' ? ['rgba(192,57,43,.18)', '#c0392b'] : S.tool2d === 'slab' ? ['rgba(47,125,79,.16)', '#2f7d4f'] : ['rgba(199,95,113,.12)', DRAW_ACCENT];
     ctx.fillStyle = tint[0];
     ctx.strokeStyle = tint[1];
     ctx.lineWidth = 2;
@@ -2379,7 +2379,7 @@ const DISCLAIMER = 'This is an indicative estimate for early planning, prepared 
 
 function pdfHeader(doc, title) {
   const W = doc.internal.pageSize.getWidth();
-  doc.setFillColor(81, 87, 214);
+  doc.setFillColor(199, 95, 113);
   doc.rect(0, 0, W, 3, 'F');
   doc.setFont('helvetica', 'bold'); doc.setFontSize(16); doc.setTextColor(31, 35, 40);
   doc.text(title, 14, 16);
@@ -2666,7 +2666,7 @@ async function exportBoqPdf() {
     doc.autoTable({ startY: y + 2, theme: 'plain', styles: { fontSize: 9, cellPadding: 1.2 }, body: rows, columnStyles: { 0: { textColor: 110, cellWidth: 60 } } });
     if (o.suggestions?.length) {
       doc.autoTable({
-        ...tbl, startY: doc.lastAutoTable.finalY + 3, headStyles: { fillColor: [81, 87, 214] },
+        ...tbl, startY: doc.lastAutoTable.finalY + 3, headStyles: { fillColor: [199, 95, 113] },
         head: [['Substitute', 'With', 'Saving', 'Trade-off']],
         body: o.suggestions.map((x) => [t(x.swap_from), t(x.swap_to), inr.format(x.saving), t(x.note)]),
         columnStyles: { 2: { halign: 'right', cellWidth: 26 }, 3: { cellWidth: 80 } },

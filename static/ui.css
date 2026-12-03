@@ -1,56 +1,63 @@
 /* ============================================================
    ui.css — viewport-first workspace with a soft, rounded look:
-   floating card panels, pill controls, quiet indigo accent.
+   floating card panels, pill controls, sky / blush / rose palette.
    Studio (light) and Obsidian (dark) themes. Loaded after
    style.css and overrides it; component styles there stay in use.
    ============================================================ */
 
 :root, [data-theme="light"] {
-  --bg: #eceef2;
-  --panel: #ffffff;
-  --panel-2: #f4f5f8;
-  --ink: #14171c;
-  --muted: #6b7280;
-  --line: #e5e7ec;
-  --accent: #5157d6;
-  --accent-2: #8a6cf0;
-  --accent-ink: #ffffff;
-  --accent-soft: rgba(81, 87, 214, .1);
-  --primary: #14171c;
-  --primary-ink: #ffffff;
-  --soft: #f1f2f6;
-  --ok: #217a4f; --ok-bg: #e5f4ec;
-  --warn: #b4462a; --warn-bg: #fcebe6;
-  --note-bg: #fff8e8; --note-line: #f1e1bb; --note-ink: #6a4d14;
-  --stage: #f5f6f8;
-  --float: rgba(255, 255, 255, .82);
-  --float-line: rgba(20, 23, 28, .06);
-  --shadow: 0 10px 30px -8px rgba(20, 23, 28, .18), 0 2px 6px rgba(20, 23, 28, .05);
-  --shadow-sm: 0 1px 2px rgba(20, 23, 28, .06), 0 2px 8px -2px rgba(20, 23, 28, .06);
+  /* chosen palette: sky-blue page (Stormy morning #BDDDFC), white cards, blush highlights and
+     deep rose accent (Pastel garden #F0B8B8, #C75F71), black main buttons (Gothic noir) */
+  --bg: #BDDDFC;
+  --panel: #FFFFFF;
+  --panel-2: #F3F5F8;
+  --ink: #141414;
+  --muted: #5B5E63;
+  --line: #E2E4E8;
+  --accent: #C75F71;
+  --accent-2: #F0B8B8;
+  --accent-ink: #141414;
+  --accent-soft: #F0B8B8;
+  --soft-ink: #141414;
+  --primary: #000000;
+  --primary-ink: #FFFFFF;
+  --model-shade: #A2AE9D;
+  --soft: #EEF1F5;
+  --ok: #1F7A4A; --ok-bg: #E4F3EA;
+  --warn: #B4462A; --warn-bg: #FBEAE4;
+  --note-bg: #FFF8E8; --note-line: #F1E1BB; --note-ink: #6A4D14;
+  --stage: #F0B8B8;
+  --float: rgba(255, 255, 255, .86);
+  --float-line: rgba(20, 20, 20, .07);
+  --shadow: 0 10px 30px -8px rgba(23, 48, 77, .22), 0 2px 6px rgba(23, 48, 77, .06);
+  --shadow-sm: 0 1px 2px rgba(23, 48, 77, .07), 0 2px 8px -2px rgba(23, 48, 77, .08);
   --radius: 12px;
   --radius-lg: 18px;
   --ease: cubic-bezier(.2, .8, .2, 1);
   color-scheme: light;
 }
 [data-theme="dark"] {
-  --bg: #0b0d11;
-  --panel: #14171d;
-  --panel-2: #1b1f27;
-  --ink: #eceef3;
-  --muted: #8d94a3;
-  --line: #232832;
-  --accent: #8f95ff;
-  --accent-2: #b39cff;
-  --accent-ink: #0d0f1a;
-  --accent-soft: rgba(143, 149, 255, .14);
-  --primary: #eceef3;
-  --primary-ink: #0f1115;
-  --soft: #1c2029;
-  --ok: #6fd39d; --ok-bg: #12261b;
-  --warn: #ff9f86; --warn-bg: #2c1a16;
-  --note-bg: #221d12; --note-line: #3d3320; --note-ink: #e6cd96;
-  --stage: #12151a;
-  --float: rgba(22, 25, 32, .8);
+  /* the same colours for night work: near-black page, rose and blush stay as accents */
+  --bg: #0E1216;
+  --panel: #171C22;
+  --panel-2: #1F252D;
+  --ink: #F2F2F2;
+  --muted: #9AA3AD;
+  --line: #262D36;
+  --accent: #F0B8B8;
+  --accent-2: #C75F71;
+  --accent-ink: #141414;
+  --accent-soft: rgba(240, 184, 184, .16);
+  --soft-ink: #F0B8B8;
+  --primary: #F2F2F2;
+  --primary-ink: #0E1216;
+  --model-shade: #A2AE9D;
+  --soft: #20262E;
+  --ok: #6FD39B; --ok-bg: #12261B;
+  --warn: #FF9F86; --warn-bg: #2C1A16;
+  --note-bg: #221D12; --note-line: #3D3320; --note-ink: #E6CD96;
+  --stage: #121820;
+  --float: rgba(23, 28, 34, .84);
   --float-line: rgba(255, 255, 255, .07);
   --shadow: 0 14px 36px -10px rgba(0, 0, 0, .6), 0 2px 6px rgba(0, 0, 0, .35);
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, .4);
@@ -113,7 +120,7 @@ input[type=checkbox] { accent-color: var(--accent); }
 .swatch { border: 1px solid transparent; border-radius: 12px; background: transparent; font-weight: 600; color: var(--muted); }
 .swatch i { width: 20px; height: 20px; border-radius: 50%; border: 0; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .12), 0 1px 2px rgba(0, 0, 0, .12); }
 .swatch:hover { background: var(--soft); }
-.swatch.active { border-color: transparent; background: var(--accent-soft); color: var(--accent); box-shadow: none; }
+.swatch.active { border-color: transparent; background: var(--accent-soft); color: var(--soft-ink); box-shadow: none; }
 
 .panel h2 { font-size: 13px; font-weight: 700; text-transform: none; letter-spacing: -.005em; color: var(--ink); margin-bottom: 12px; }
 .panel h2 .muted { font-weight: 500; }
@@ -258,7 +265,7 @@ details summary { cursor: pointer; font-weight: 600; }
 .dock .seg.tools { flex-wrap: nowrap; }
 .dock .tools button { display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 54px; padding: 7px 6px 5px; border-radius: 16px; }
 .dock .tools button span { font-size: 10.5px; font-weight: 600; }
-.dock .tools button.active { background: var(--accent-soft); color: var(--accent); box-shadow: none; }
+.dock .tools button.active { background: var(--accent-soft); color: var(--soft-ink); box-shadow: none; }
 .dock-sep { width: 1px; align-self: stretch; margin: 8px 3px; background: var(--line); flex: none; }
 .dock .swatches { margin: 0; grid-template-columns: repeat(5, auto); gap: 2px; }
 .dock .swatch { padding: 6px 8px 5px; border-radius: 16px; }
@@ -325,7 +332,7 @@ body.left-closed .edge-toggle.left, body.right-closed .edge-toggle.right { displ
 .cmdk li { display: flex; justify-content: space-between; gap: 12px; padding: 9px 12px; border-radius: 10px; cursor: pointer; font-size: 13.5px; }
 .cmdk li small { color: var(--muted); }
 .cmdk li.sel { background: var(--accent-soft); }
-.cmdk li.sel small { color: var(--accent); }
+.cmdk li.sel small { color: var(--soft-ink); }
 .cmdk li.empty { color: var(--muted); cursor: default; }
 .cmdk-foot { margin: 0; padding: 9px 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11.5px; display: flex; gap: 4px; align-items: center; }
 
@@ -394,3 +401,8 @@ body.left-closed .edge-toggle.left, body.right-closed .edge-toggle.right { displ
 @media (max-width: 900px) {
   .project-name { flex: 1 1 60px; min-width: 60px; }
 }
+
+/* labels on rose fills */
+.g-bar, .pin-no { color: var(--accent-ink); }
+.g-bar { background: var(--accent-2); }
+[data-theme="dark"] .g-bar { background: var(--accent); }
