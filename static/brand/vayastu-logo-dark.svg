@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 64" role="img" aria-label="Vayastu">
+  <svg width="64" height="64" viewBox="0 0 64 64">
+  <!-- Vayastu mark: two wall planes forming a V, with doorways receding to a lit opening -->
+  <defs>
+    <linearGradient id="light" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFF4DE"/>
+      <stop offset="1" stop-color="#E8B562"/>
+    </linearGradient>
+    <linearGradient id="armL" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#EFE8DC"/>
+      <stop offset="1" stop-color="#C9BBA4"/>
+    </linearGradient>
+    <linearGradient id="armR" x1="1" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#E4DACA"/>
+      <stop offset="1" stop-color="#B9A98F"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="#1C252F"/>
+  <path d="M6 11h11.5L27.6 51h-4.4z" fill="url(#armL)"/>
+  <path d="M46.5 11H58L40.8 51h-4.4z" fill="url(#armR)"/>
+  <g fill="none" stroke="#E8C48A" stroke-linejoin="miter">
+    <path d="M26.2 51V23.5h11.6V51" stroke-width="2.2"/>
+    <path d="M28.6 51V30.5h6.8V51" stroke-width="1.8" opacity=".9"/>
+    <path d="M30.6 51V36.5h2.8V51" stroke-width="1.4" opacity=".85"/>
+  </g>
+  <rect x="31.3" y="40" width="1.4" height="11" fill="url(#light)"/>
+  <path d="M21 52.2h22" stroke="#E8C48A" stroke-width="1.2" stroke-linecap="round" opacity=".55"/>
+</svg>
+  <text x="82" y="43" font-family="'Plus Jakarta Sans', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="27" font-weight="600" letter-spacing="7" fill="#F1F5FA">VAYASTU</text>
+</svg>

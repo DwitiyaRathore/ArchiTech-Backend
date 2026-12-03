@@ -2567,22 +2567,38 @@ const slug = () => projectName().toLowerCase().replace(/[^a-z0-9]+/g, '-').repla
 const t = (s) => String(s).replace(/²/g, '2').replace(/³/g, '3').replace(/×/g, 'x').replace(/≤/g, '<=')
   .replace(/[–—]/g, '-').replace(/₹/g, 'Rs. ').replace(/→/g, '->').replace(/⌀/g, 'dia. ');
 const rs = (n) => `Rs. ${inr.format(n)}`;
-const DISCLAIMER = 'This is an indicative estimate for early planning, prepared with ArchiTech from a simplified block model and '
+const DISCLAIMER = 'This is an indicative estimate for early planning, prepared with Vayastu from a simplified block model and '
   + 'standard thumb rules. It is not a structural design, a sanctioned building plan or a contractor quotation. Quantities '
   + 'and rates vary with soil, structural design, specifications and local market prices. Have a registered architect and '
   + 'a structural engineer prepare the working drawings and verify all quantities before construction or purchase.';
 
+// The logo, rasterised once for PDFs (jsPDF cannot place SVG).
+let BRAND_PNG = null;
+(() => {
+  const img = new Image();
+  img.onload = () => {
+    const c = document.createElement('canvas'); c.width = c.height = 160;
+    c.getContext('2d').drawImage(img, 0, 0, 160, 160);
+    try { BRAND_PNG = c.toDataURL('image/png'); } catch { /* keep text only */ }
+  };
+  img.src = '/static/brand/vayastu-mark.svg';
+})();
 function pdfHeader(doc, title) {
   const W = doc.internal.pageSize.getWidth();
   doc.setFillColor(...accentRgb());
   doc.rect(0, 0, W, 3, 'F');
+  if (BRAND_PNG) {
+    doc.addImage(BRAND_PNG, 'PNG', W - 14 - 11, 8, 11, 11);
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(8); doc.setTextColor(38, 50, 63);
+    doc.text('VAYASTU', W - 14 - 13, 15.5, { align: 'right', charSpace: 0.8 });
+  }
   doc.setFont('helvetica', 'bold'); doc.setFontSize(16); doc.setTextColor(31, 35, 40);
   doc.text(title, 14, 16);
   doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(107, 111, 118);
   const info = hub?.info();
   const tag = info ? `${info.name}${info.project_code ? ' (' + info.project_code + ')' : ''}  ·  Rev ${info.rev}${info.dirty ? '*' : ''}  ·  ${info.status}`
     : `${projectName()}  ·  local draft`;
-  doc.text(t(`ArchiTech  ·  ${tag}  ·  ${new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}`), 14, 22);
+  doc.text(t(`Vayastu  ·  ${tag}  ·  ${new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}`), 14, 22);
   doc.setDrawColor(227, 224, 218);
   doc.line(14, 25, W - 14, 25);
   doc.setTextColor(31, 35, 40);
@@ -3195,7 +3211,7 @@ async function exportCsv() {
     return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
   };
   const add = (...r) => rows.push(r.map(cell).join(','));
-  add('ArchiTech estimate', projectName());
+  add('Vayastu estimate', projectName());
   add('Floors', storeyName(s.storeys), 'Built-up area (sq ft)', s.built_up_sqft, 'Region', s.state || 'Base');
   add('Total (Rs)', s.total, 'Cost per sq ft (Rs)', s.cost_per_sqft);
   add();
@@ -3262,7 +3278,7 @@ function saveProjectFile() {
 }
 function applyProject(d) {
   const perFloor = Array.isArray(d?.floors) && d.floors.length;
-  if (!d || !(perFloor || Array.isArray(d.v)) || !(d.nx > 0 && d.nz > 0 && d.ny > 0)) throw new Error('Not an ArchiTech project file.');
+  if (!d || !(perFloor || Array.isArray(d.v)) || !(d.nx > 0 && d.nz > 0 && d.ny > 0)) throw new Error('Not a Vayastu project file.');
   const ok = new Set(TYPES);
   S.nx = clamp(d.nx | 0, 4, MAX_XZ); S.nz = clamp(d.nz | 0, 4, MAX_XZ); S.ny = clamp(d.ny | 0, 3, MAX_Y);
   const cleanVoxels = (v) => new Map((Array.isArray(v) ? v : []).filter(([k, ty]) => typeof k === 'string' && ok.has(ty) && inBounds(...parse(k))));

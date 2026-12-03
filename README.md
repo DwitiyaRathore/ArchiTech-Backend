@@ -1,4 +1,8 @@
-# ArchiTech
+# Vayastu
+
+<img src="static/brand/vayastu-logo.svg" alt="Vayastu" height="56">
+
+*(formerly ArchiTech)*
 
 Web-based 3D construction planning and material cost estimation.
 
