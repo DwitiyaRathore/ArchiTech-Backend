@@ -52,9 +52,8 @@ Web-based 3D construction planning and material cost estimation.
   **Inspector** (options for the active tool or the selected room, door, window, stair, shape or roof — it opens by
   itself when there is something to show), **Estimate** and **Checks**. Hide either panel with its arrow or the
   `[` and `]` keys. The total cost always shows in the top bar.
-- **Colour themes** — the palette button in the top bar switches between Studio (default), Gothic noir, Sky & rose,
-  Steel & sky and Indigo, each with Light, Dark or Auto (follows the system). The 3D view, drawing highlights and
-  PDF headings follow the theme. Your choice is remembered in the browser; also in the command box (Ctrl/⌘+K).
+- **Colours (Blush & sand)** — soft blue-grey page, white cards, blue-grey fields and 3D view, a pink cost card with a
+  bar per cost head, sand buttons and active tools, pink and sand icon chips. Light and dark via the sun / moon button.
 - **Ctrl/⌘+K** opens a command box: type to find any tool, view, drawing, floor, export or finish preset.
   Single keys pick tools: A/R/P in 3D; M room, W wall, D door, N window, E erase, X cut, B slab, S stairs,
   O shapes, F roof, C comment on the plan; 1–5 pick the block type.

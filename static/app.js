@@ -2120,7 +2120,7 @@ function renderEstimate() {
   const e = S.estimate;
   if (!e) {
     $('grandTotal').textContent = '—';
-    for (const id of ['billBody', 'sectionBody', 'optimizer', 'benchmark', 'assumptions', 'scheduleTable', 'stageBody']) $(id).innerHTML = '';
+    for (const id of ['billBody', 'sectionBody', 'totalBars', 'optimizer', 'benchmark', 'assumptions', 'scheduleTable', 'stageBody']) $(id).innerHTML = '';
     return;
   }
   const s = e.summary;
@@ -2148,6 +2148,12 @@ function renderEstimate() {
     + `<tr class="sum"><td>Contractor overhead &amp; profit ${s.contractor_percent}%</td><td class="num">₹${inr0.format(s.contractor)}</td></tr>`
     + `<tr class="sum"><td>Contingency ${s.contingency_percent}%</td><td class="num">₹${inr0.format(s.contingency)}</td></tr>`
     + `<tr class="grand"><td>Total</td><td class="num">₹${inr0.format(s.total)}</td></tr>`;
+
+  // the cost card's mini chart: one bar per cost head, taller and darker = more money
+  $('totalBars').innerHTML = e.sections.map((sec) => {
+    const r = sec.amount / maxSec;
+    return `<i title="${esc(sec.name)}" style="height:${Math.max(10, r * 100).toFixed(0)}%;opacity:${(0.28 + 0.72 * r).toFixed(2)}"></i>`;
+  }).join('');
 
   $('billBody').innerHTML = e.materials.map((it) =>
     `<tr><td>${esc(it.name)}</td><td class="num">${unitFmt(it.quantity, esc(it.unit))}</td><td class="num">₹${inr0.format(it.amount)}</td></tr>`).join('');
