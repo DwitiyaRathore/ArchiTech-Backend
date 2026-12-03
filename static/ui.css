@@ -26,7 +26,12 @@
   --ok: #1F7A4A; --ok-bg: #E4F3EA;
   --warn: #B4462A; --warn-bg: #FBEAE4;
   --note-bg: #FFF8E8; --note-line: #F1E1BB; --note-ink: #6A4D14;
-  --stage: #F0B8B8;
+  --stage: #F7F4F3;
+  --well: #EAF3FD;
+  --chip: #BDDDFC;
+  --chip-ink: #141414;
+  --hero-a: #BDDDFC;
+  --hero-b: #EEF6FE;
   --float: rgba(255, 255, 255, .86);
   --float-line: rgba(20, 20, 20, .07);
   --shadow: 0 10px 30px -8px rgba(23, 48, 77, .22), 0 2px 6px rgba(23, 48, 77, .06);
@@ -57,6 +62,11 @@
   --warn: #FF9F86; --warn-bg: #2C1A16;
   --note-bg: #221D12; --note-line: #3D3320; --note-ink: #E6CD96;
   --stage: #121820;
+  --well: #12171D;
+  --chip: rgba(189, 221, 252, .13);
+  --chip-ink: #BDDDFC;
+  --hero-a: #1D2C3B;
+  --hero-b: #171C22;
   --float: rgba(23, 28, 34, .84);
   --float-line: rgba(255, 255, 255, .07);
   --shadow: 0 14px 36px -10px rgba(0, 0, 0, .6), 0 2px 6px rgba(0, 0, 0, .35);
@@ -406,3 +416,56 @@ body.left-closed .edge-toggle.left, body.right-closed .edge-toggle.right { displ
 .g-bar, .pin-no { color: var(--accent-ink); }
 .g-bar { background: var(--accent-2); }
 [data-theme="dark"] .g-bar { background: var(--accent); }
+
+/* ── Richer tabs and cards ─────────────────────────── */
+.topbar .tabs [role=tab], .rtabs button { display: inline-flex; align-items: center; gap: 6px; }
+.topbar .tabs [role=tab] svg, .rtabs button svg { width: 15px; height: 15px; }
+.rtabs { background: var(--well); border: 1px solid var(--line); }
+.rtabs button.active { background: var(--primary); color: var(--primary-ink); box-shadow: var(--shadow-sm); }
+.rtabs button.active .count-dot { background: var(--accent-soft); color: var(--soft-ink); }
+
+/* panels are a tinted well holding white cards */
+.panel { background: var(--well); }
+.panel-head { background: color-mix(in srgb, var(--well) 92%, transparent); border-bottom: 0; }
+.panel section {
+  margin: 0 10px 10px; padding: 14px; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 14px; box-shadow: var(--shadow-sm);
+}
+.panel section:last-child { border-bottom: 1px solid var(--line); }
+.panel h2 { display: flex; align-items: center; gap: 8px; font-size: 13.5px; }
+.panel h2 .hi { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; background: var(--chip); color: var(--chip-ink); flex: none; }
+.panel h2 .hi svg { width: 15px; height: 15px; }
+.panel h2 .muted { margin-left: auto; font-size: 12px; }
+.panel .insp .opening-panel { background: transparent; padding: 0; border-radius: 0; }
+.insp-empty { margin: 0 10px; background: var(--panel); border: 1px dashed var(--line); border-radius: 14px; }
+
+/* accordions inside cards */
+.panel details summary {
+  list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-size: 13.5px; font-weight: 700; text-transform: none; letter-spacing: -.005em; color: var(--ink);
+}
+.panel details summary::-webkit-details-marker { display: none; }
+.panel details summary::after {
+  content: ""; width: 8px; height: 8px; border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted);
+  transform: rotate(45deg); transition: transform .2s var(--ease); margin-right: 4px; flex: none;
+}
+.panel details[open] summary::after { transform: rotate(-135deg); }
+
+/* the estimated total as a feature card */
+.total {
+  background: linear-gradient(140deg, var(--hero-a), var(--hero-b)); border-radius: 12px; padding: 14px 14px 12px; margin-bottom: 12px;
+}
+.total strong { font-size: 30px; letter-spacing: -.03em; }
+.benchmark .band { background: #A2AE9D; }
+
+/* cost breakdown with a share bar per head */
+.bill tr.sec td { border-bottom: 0; padding: 6px 0; }
+.bill tr.sec td:first-child { width: 100%; }
+.sec-name { display: block; font-weight: 600; }
+.sec-bar { display: block; height: 5px; margin-top: 5px; border-radius: 3px; background: var(--well); overflow: hidden; }
+.sec-bar i { display: block; height: 100%; border-radius: 3px; background: linear-gradient(90deg, var(--accent-2), var(--accent)); }
+[data-theme="dark"] .sec-bar i { background: linear-gradient(90deg, var(--accent-2), var(--accent)); }
+.bill tr.sec .num small { display: block; color: var(--muted); font-size: 11px; font-weight: 500; }
+.bill tr.sum td:first-child, .bill tr.grand td:first-child { padding-top: 8px; }
+.bill tr.sec + tr.sum td { border-top: 1px solid var(--line); }
+.bill tr.grand td { font-size: 14px; }

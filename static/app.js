@@ -1016,7 +1016,7 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 // 3D background and grid follow the light / dark theme.
-const THEME_3D = { light: { bg: 0xf0b8b8, grid: [0xd98f98, 0xe6a5a9] }, dark: { bg: 0x121820, grid: [0x2e3743, 0x1d242c] } };
+const THEME_3D = { light: { bg: 0xf7f4f3, grid: [0xe8b9bd, 0xf1d6d7] }, dark: { bg: 0x121820, grid: [0x2e3743, 0x1d242c] } };
 const theme3d = () => THEME_3D[document.documentElement.dataset.theme] || THEME_3D.light;
 renderer.setClearColor(theme3d().bg);
 view3d.appendChild(renderer.domElement);
@@ -2130,8 +2130,12 @@ function renderEstimate() {
       <div class="mark" style="left:${pos(s.cost_per_sqft)}"></div></div>
     <div class="ends"><span>Typical ₹${inr0.format(low)}–${inr0.format(high)}/sq ft</span></div>${verdict}`;
 
+  // each head gets a bar for its share, scaled to the largest head
+  const maxSec = Math.max(1, ...e.sections.map((x) => x.amount));
   $('sectionBody').innerHTML = e.sections.map((sec) =>
-    `<tr><td>${esc(sec.name)}</td><td class="num">₹${inr0.format(sec.amount)}</td></tr>`).join('')
+    `<tr class="sec"><td><span class="sec-name">${esc(sec.name)}</span>`
+    + `<span class="sec-bar" aria-hidden="true"><i style="width:${(sec.amount / maxSec * 100).toFixed(1)}%"></i></span></td>`
+    + `<td class="num">₹${inr0.format(sec.amount)}<small>${s.total ? Math.round(sec.amount / s.total * 100) : 0}%</small></td></tr>`).join('')
     + `<tr class="sum"><td>Contractor overhead &amp; profit ${s.contractor_percent}%</td><td class="num">₹${inr0.format(s.contractor)}</td></tr>`
     + `<tr class="sum"><td>Contingency ${s.contingency_percent}%</td><td class="num">₹${inr0.format(s.contingency)}</td></tr>`
     + `<tr class="grand"><td>Total</td><td class="num">₹${inr0.format(s.total)}</td></tr>`;
