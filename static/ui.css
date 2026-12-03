@@ -31,7 +31,7 @@
   --chip: #BDDDFC;
   --chip-ink: #141414;
   --hero-a: #BDDDFC;
-  --hero-b: #EEF6FE;
+  --hero-b: #BDDDFC;
   --float: rgba(255, 255, 255, .86);
   --float-line: rgba(20, 20, 20, .07);
   --shadow: 0 10px 30px -8px rgba(23, 48, 77, .22), 0 2px 6px rgba(23, 48, 77, .06);
@@ -66,7 +66,7 @@
   --chip: rgba(189, 221, 252, .13);
   --chip-ink: #BDDDFC;
   --hero-a: #1D2C3B;
-  --hero-b: #171C22;
+  --hero-b: #1D2C3B;
   --float: rgba(23, 28, 34, .84);
   --float-line: rgba(255, 255, 255, .07);
   --shadow: 0 14px 36px -10px rgba(0, 0, 0, .6), 0 2px 6px rgba(0, 0, 0, .35);
@@ -469,3 +469,15 @@ body.left-closed .edge-toggle.left, body.right-closed .edge-toggle.right { displ
 .bill tr.sum td:first-child, .bill tr.grand td:first-child { padding-top: 8px; }
 .bill tr.sec + tr.sum td { border-top: 1px solid var(--line); }
 .bill tr.grand td { font-size: 14px; }
+
+/* ── One background: cards sit straight on the page colour (no second, paler well) ── */
+.panel { background: transparent; border: 0; box-shadow: none; border-radius: 0; }
+.panel-head { background: var(--bg); padding-left: 4px; }
+.panel section { margin: 0 0 10px; }
+.rtabs { background: var(--panel); border: 0; box-shadow: var(--shadow-sm); }
+.sec-bar { background: var(--panel-2); }
+.insp-empty { margin: 0; }
+@media (max-width: 900px) {
+  /* drawers need their own ground over the viewport */
+  .panel.left, .panel.right { background: var(--bg); padding: 0 8px; border-radius: 16px; box-shadow: var(--shadow); }
+}
