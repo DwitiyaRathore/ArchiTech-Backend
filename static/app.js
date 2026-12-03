@@ -18,13 +18,14 @@ const MAX_Y = 20;            // 6 m of wall
 
 const TYPES = ['wall', 'floor', 'roof', 'window', 'door'];
 const TYPE_INFO = {
-  wall:   { label: 'Wall',   color: '#c8734a' },
-  floor:  { label: 'Floor',  color: '#a3a29c' },
-  roof:   { label: 'Roof',   color: '#7b4a3a' },
-  window: { label: 'Window', color: '#7fc4e8' },
-  door:   { label: 'Door',   color: '#8b5a2b' },
+  wall:   { label: 'Wall',   color: '#e6e2dc' },
+  floor:  { label: 'Floor',  color: '#c4bfb7' },
+  roof:   { label: 'Roof',   color: '#a9a49c' },
+  window: { label: 'Window', color: '#9cc9de' },
+  door:   { label: 'Door',   color: '#8a6e55' },
 };
-const ROOM_COLORS = ['#f2b880', '#9fd3c7', '#c3b1e1', '#f7d06b', '#a8c8f0', '#f4a7a7', '#b8d98a', '#e6c3a5'];
+const DRAW_ACCENT = '#5157d6';   // selection, section marks and pins on drawings
+const ROOM_COLORS = ['#e9d9bf', '#b9e0d6', '#d3cbef', '#f1e2a6', '#c3d8f3', '#efc8c8', '#cde4b6', '#e3d3c6'];
 const STORE_KEY = 'architech.project.v1';
 
 const $ = (id) => document.getElementById(id);
@@ -56,6 +57,7 @@ const S = {
   paintType: 'wall',
   tool2d: 'room',
   showRoof: true,
+  look: (() => { try { return localStorage.getItem('architech.look') || 'smooth'; } catch { return 'smooth'; } })(),
   cutLevel: 11,
   selectedRoom: null,
   estimate: null,
@@ -332,7 +334,7 @@ function drawStairs(ctx, st, X, Y, s, fs, { ghost = false, print = false } = {})
   const pts = g.alongX
     ? [[L(0.5), a2], [endL, a2], [endL, a1], [L(0.5), a1]]
     : [[a1, L(0.5)], [a1, endL], [a2, endL], [a2, L(0.5)]];
-  ctx.strokeStyle = '#c8572c'; ctx.lineWidth = 1.5 * fs;
+  ctx.strokeStyle = DRAW_ACCENT; ctx.lineWidth = 1.5 * fs;
   ctx.beginPath(); ctx.moveTo(...pts[0]); pts.slice(1).forEach((p) => ctx.lineTo(...p)); ctx.stroke();
   const [ex, ey] = pts[3], [px, py] = pts[2];
   const ang = Math.atan2(ey - py, ex - px), hl = 6 * fs;
@@ -340,9 +342,9 @@ function drawStairs(ctx, st, X, Y, s, fs, { ghost = false, print = false } = {})
   ctx.moveTo(ex, ey); ctx.lineTo(ex - hl * Math.cos(ang - 0.45), ey - hl * Math.sin(ang - 0.45));
   ctx.moveTo(ex, ey); ctx.lineTo(ex - hl * Math.cos(ang + 0.45), ey - hl * Math.sin(ang + 0.45));
   ctx.stroke();
-  ctx.fillStyle = '#c8572c'; ctx.font = `700 ${10 * fs}px Inter, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = DRAW_ACCENT; ctx.font = `700 ${10 * fs}px Inter, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.fillText('UP', ...(g.alongX ? [L(1.2), a2] : [a1, L(1.2)]));
-  if (st.id === S.selectedStair && !print) { ctx.strokeStyle = '#c8572c'; ctx.lineWidth = 2.5; ctx.strokeRect(x0 - 2, y0 - 2, x1 - x0 + 4, y1 - y0 + 4); }
+  if (st.id === S.selectedStair && !print) { ctx.strokeStyle = DRAW_ACCENT; ctx.lineWidth = 2.5; ctx.strokeRect(x0 - 2, y0 - 2, x1 - x0 + 4, y1 - y0 + 4); }
   ctx.restore();
 }
 
@@ -360,7 +362,7 @@ function rebuildStairs3d() {
       const ox = st.x0 - S.nx / 2, oz = st.z0 - S.nz / 2, w = st.x1 - st.x0 + 1, d = st.z1 - st.z0 + 1;
       const tread = g.run / g.perFlight, half = g.short / 2;
       const box = (a0, a1, b0, b1, h) => {        // a: along the run, b: across; h: top height above base
-        const mesh = new THREE.Mesh(stepGeo, stairMat);
+        const mesh = shadowed(new THREE.Mesh(stepGeo, stairMat));
         const [sx, sz, cx, cz] = g.alongX
           ? [a1 - a0, b1 - b0, ox + (a0 + a1) / 2, oz + (b0 + b1) / 2]
           : [b1 - b0, a1 - a0, ox + (b0 + b1) / 2, oz + d - (a0 + a1) / 2];
@@ -674,7 +676,7 @@ function renderRoofPanel() {
 // Plan symbol for a roof form: dashed outline, ridge / hip / radial lines, label.
 function drawRoofPlan(ctx, rf, X, Y, s, fs, selected) {
   ctx.save();
-  ctx.strokeStyle = selected ? '#c8572c' : '#6a4c93';
+  ctx.strokeStyle = selected ? DRAW_ACCENT : '#6a4c93';
   ctx.lineWidth = (selected ? 2 : 1.2) * fs;
   ctx.setLineDash([6 * fs, 4 * fs]);
   shapePath(ctx, rf.shape, X, Y, s); ctx.stroke();
@@ -713,10 +715,11 @@ function drawRoofPlan(ctx, rf, X, Y, s, fs, selected) {
 // 3D: smooth roof surfaces (and gable/end walls) from the height function.
 const roofGroup = new THREE.Group();
 const ROOF_MATS = {
-  rcc: new THREE.MeshLambertMaterial({ color: 0xd9d3c9, side: THREE.DoubleSide }),
-  tiles: new THREE.MeshLambertMaterial({ color: 0xb4553a, side: THREE.DoubleSide }),
-  metal: new THREE.MeshLambertMaterial({ color: 0x8b9aa6, side: THREE.DoubleSide }),
+  rcc: new THREE.MeshLambertMaterial({ color: 0xd6d2cb, side: THREE.DoubleSide }),
+  tiles: new THREE.MeshLambertMaterial({ color: 0xb9a596, side: THREE.DoubleSide }),
+  metal: new THREE.MeshLambertMaterial({ color: 0x9ba6ae, side: THREE.DoubleSide }),
 };
+const ROOF_COLORS = { plain: { rcc: 0xd6d2cb, tiles: 0xb9a596, metal: 0x9ba6ae }, materials: { rcc: 0xcfc9bf, tiles: 0xa9553c, metal: 0x8b9aa6 } };
 const gableMat = new THREE.MeshLambertMaterial({ color: TYPE_INFO.wall.color, side: THREE.DoubleSide });
 function rebuildRoofs3d() {
   for (const c of [...roofGroup.children]) { c.geometry?.dispose(); roofGroup.remove(c); }
@@ -747,7 +750,7 @@ function rebuildRoofs3d() {
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
       geo.setIndex(idx); geo.computeVertexNormals();
-      roofGroup.add(new THREE.Mesh(geo, ROOF_MATS[rf.cover] || ROOF_MATS.rcc));
+      roofGroup.add(shadowed(new THREE.Mesh(geo, ROOF_MATS[rf.cover] || ROOF_MATS.rcc)));
       // vertical end walls (gable ends, shed high side, vault ends)
       if (rf.shape.kind === 'rect') {
         const wp = [], wi = [];
@@ -765,7 +768,7 @@ function rebuildRoofs3d() {
         if (wi.length) {
           const g = new THREE.BufferGeometry();
           g.setAttribute('position', new THREE.Float32BufferAttribute(wp, 3)); g.setIndex(wi); g.computeVertexNormals();
-          roofGroup.add(new THREE.Mesh(g, gableMat));
+          roofGroup.add(shadowed(new THREE.Mesh(g, gableMat)));
         }
       }
     }
@@ -1010,8 +1013,10 @@ function load() {
 const view3d = $('view3d');
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 // 3D background and grid follow the light / dark theme.
-const THEME_3D = { light: { bg: 0xeef0f2, grid: [0xb9bcc2, 0xd6d8dc] }, dark: { bg: 0x12151b, grid: [0x3a414e, 0x262b35] } };
+const THEME_3D = { light: { bg: 0xe9ebef, grid: [0xc3c7ce, 0xd9dce1] }, dark: { bg: 0x12151a, grid: [0x343a45, 0x21252d] } };
 const theme3d = () => THEME_3D[document.documentElement.dataset.theme] || THEME_3D.light;
 renderer.setClearColor(theme3d().bg);
 view3d.appendChild(renderer.domElement);
@@ -1025,10 +1030,20 @@ controls.enableDamping = true;
 controls.dampingFactor = 0.12;
 controls.maxPolarAngle = Math.PI * 0.495;
 
-scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8170, 1.1));
-const sun = new THREE.DirectionalLight(0xffffff, 1.4);
+scene.add(new THREE.HemisphereLight(0xffffff, 0xbab4aa, 2.3));
+const sun = new THREE.DirectionalLight(0xfff8ef, 1.9);
 sun.position.set(40, 80, 30);
-scene.add(sun);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.bias = -0.0004;
+sun.shadow.normalBias = 0.03;
+sun.shadow.radius = 4;
+scene.add(sun, sun.target);
+// soft contact shadow on the ground
+const shadowFloor = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.ShadowMaterial({ opacity: 0.16 }));
+shadowFloor.receiveShadow = true;
+shadowFloor.position.y = -0.002;
+scene.add(shadowFloor);
 
 const voxelGroup = new THREE.Group();
 // (stair meshes live in stairGroup, added to the scene below)
@@ -1042,12 +1057,83 @@ const groundPlane = new THREE.Mesh(
 );
 scene.add(groundPlane);
 
-const boxGeo = new THREE.BoxGeometry(0.96, 0.96, 0.96);
+// How the model looks (a viewer preference, not part of the project):
+//  smooth    — plain architectural model, blocks merge into continuous surfaces
+//  blocks    — the same colours with every 0.3 m block visible
+//  materials — brick, concrete, terrace tiles and wood textures
+const LOOKS = { smooth: 'Smooth', blocks: 'Blocks', materials: 'Materials' };
+const boxGeos = { smooth: new THREE.BoxGeometry(1.002, 1.002, 1.002), blocks: new THREE.BoxGeometry(0.94, 0.94, 0.94) };
 const materials = Object.fromEntries(TYPES.map((t) => [t, new THREE.MeshLambertMaterial({
   color: TYPE_INFO[t].color,
   transparent: t === 'window',
-  opacity: t === 'window' ? 0.55 : 1,
+  opacity: t === 'window' ? 0.5 : 1,
 })]));
+function shadowed(mesh) { mesh.castShadow = true; mesh.receiveShadow = true; return mesh; }
+
+// Procedural textures for the Materials look; each tiles across one 0.3 m block face.
+const textures = {};
+function makeTexture(type) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d');
+  let seed = 7;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const jitter = (base, amt) => {
+    const [r, gg, b] = base.match(/\w\w/g).map((h) => parseInt(h, 16));
+    const k = 1 + (rnd() - 0.5) * amt;
+    return `rgb(${Math.min(255, r * k) | 0},${Math.min(255, gg * k) | 0},${Math.min(255, b * k) | 0})`;
+  };
+  if (type === 'wall') {                       // stretcher-bond brick: 4 courses of 75 mm per block
+    g.fillStyle = '#d6cdc1'; g.fillRect(0, 0, 128, 128);
+    for (let row = 0; row < 4; row++) {
+      const off = row % 2 ? 32 : 0;
+      for (let col = -1; col < 3; col++) {
+        g.fillStyle = jitter('b0603f', 0.22);
+        g.fillRect(col * 64 + off + 2, row * 32 + 2, 60, 28);
+      }
+    }
+  } else if (type === 'door') {               // wood grain
+    g.fillStyle = '#8a5d38'; g.fillRect(0, 0, 128, 128);
+    for (let i = 0; i < 40; i++) {
+      g.strokeStyle = jitter('6e4628', 0.4); g.lineWidth = 1 + rnd() * 2;
+      const x = rnd() * 128;
+      g.beginPath(); g.moveTo(x, 0); g.bezierCurveTo(x + 4, 40, x - 4, 90, x, 128); g.stroke();
+    }
+  } else {                                    // concrete slab / terrace tiles
+    g.fillStyle = type === 'roof' ? '#bfb8ae' : '#b9b6b0'; g.fillRect(0, 0, 128, 128);
+    for (let i = 0; i < 900; i++) {
+      g.fillStyle = `rgba(${rnd() > 0.5 ? '255,255,255' : '0,0,0'},${0.05 + rnd() * 0.06})`;
+      g.fillRect(rnd() * 128, rnd() * 128, 2, 2);
+    }
+    if (type === 'roof') { g.strokeStyle = 'rgba(0,0,0,.18)'; g.lineWidth = 2; g.strokeRect(1, 1, 126, 126); }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+const lookOf = () => (LOOKS[S.look] ? S.look : 'smooth');
+function applyLook() {
+  const tex = lookOf() === 'materials';
+  for (const t of TYPES) {
+    const m = materials[t];
+    if (tex && t !== 'window') {
+      textures[t] ||= makeTexture(t);
+      m.map = textures[t];
+      m.color.set(0xffffff);
+    } else {
+      m.map = null;
+      m.color.set(TYPE_INFO[t].color);
+    }
+    m.needsUpdate = true;
+  }
+  const rc = ROOF_COLORS[tex ? 'materials' : 'plain'];
+  for (const k in ROOF_MATS) ROOF_MATS[k].color.set(rc[k]);
+  gableMat.map = tex ? (textures.wall ||= makeTexture('wall')) : null;
+  gableMat.color.set(tex ? 0xffffff : TYPE_INFO.wall.color);
+  gableMat.needsUpdate = true;
+  document.querySelectorAll('#lookSel').forEach((sel) => { sel.value = lookOf(); });
+}
 
 const ghost = new THREE.LineSegments(
   new THREE.EdgesGeometry(new THREE.BoxGeometry(1.02, 1.02, 1.02)),
@@ -1092,7 +1178,9 @@ function rebuild3d() {
   for (const t of TYPES) {
     const cells = buckets[t];
     if (!cells.length) continue;
-    const mesh = new THREE.InstancedMesh(boxGeo, materials[t], cells.length);
+    const mesh = new THREE.InstancedMesh(boxGeos[lookOf()] || boxGeos.smooth, materials[t], cells.length);
+    mesh.castShadow = t !== 'window';
+    mesh.receiveShadow = true;
     cells.forEach((c, i) => {
       mtx.setPosition(toWorld(...c));
       mesh.setMatrixAt(i, mtx);
@@ -1110,8 +1198,15 @@ function rebuild3d() {
   rebuildRoofs3d();
   grid = new THREE.GridHelper(size, size, ...theme3d().grid);
   grid.position.y = -0.001;
+  grid.material.transparent = true;
+  grid.material.opacity = 0.6;
   scene.add(grid);
   groundPlane.scale.set(size * 4, 1, size * 4);
+  shadowFloor.scale.set(size * 3, 1, size * 3);
+  // fit the sun's shadow box to the model
+  const reach = Math.max(S.nx, S.nz, totalLevels()) * 0.9 + 4;
+  Object.assign(sun.shadow.camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: 1, far: 400 });
+  sun.shadow.camera.updateProjectionMatrix();
 }
 
 function fitCamera(view = S.camView || 'iso') {
@@ -1336,8 +1431,8 @@ function drawPlan(ctx, w, h, opts = {}) {
     const [hx, hz] = S.hoverPt;
     const prev = S.tool2d === 'shape' ? currentShape(hx, hz) : roofFootprint(hx, hz);
     ctx.save();
-    ctx.strokeStyle = S.tool2d === 'shape' && S.shapeOpts.action === 'cut' ? '#c0392b' : '#c8572c';
-    ctx.fillStyle = 'rgba(200,87,44,.08)'; ctx.lineWidth = 2; ctx.setLineDash([6, 4]);
+    ctx.strokeStyle = S.tool2d === 'shape' && S.shapeOpts.action === 'cut' ? '#c0392b' : DRAW_ACCENT;
+    ctx.fillStyle = 'rgba(81,87,214,.08)'; ctx.lineWidth = 2; ctx.setLineDash([6, 4]);
     shapePath(ctx, prev, X, Y, s); ctx.fill(); ctx.stroke();
     ctx.restore();
   }
@@ -1345,7 +1440,7 @@ function drawPlan(ctx, w, h, opts = {}) {
   // room outlines + labels
   for (const r of S.rooms) {
     const sel = r.id === opts.selected;
-    ctx.strokeStyle = sel ? '#c8572c' : shade(r.color, -0.35);
+    ctx.strokeStyle = sel ? DRAW_ACCENT : shade(r.color, -0.35);
     ctx.lineWidth = (sel ? 2.5 : 1.25) * fs;
     ctx.setLineDash(sel ? [] : [5, 4]);
     if (r.shape) { shapePath(ctx, r.shape, X, Y, s); ctx.stroke(); }
@@ -1357,7 +1452,7 @@ function drawPlan(ctx, w, h, opts = {}) {
   // in-progress room rectangle
   if (opts.drag) {
     const d = normRect(opts.drag);
-    const tint = S.tool2d === 'cut' ? ['rgba(192,57,43,.18)', '#c0392b'] : S.tool2d === 'slab' ? ['rgba(47,125,79,.16)', '#2f7d4f'] : ['rgba(200,87,44,.12)', '#c8572c'];
+    const tint = S.tool2d === 'cut' ? ['rgba(192,57,43,.18)', '#c0392b'] : S.tool2d === 'slab' ? ['rgba(47,125,79,.16)', '#2f7d4f'] : ['rgba(81,87,214,.12)', DRAW_ACCENT];
     ctx.fillStyle = tint[0];
     ctx.strokeStyle = tint[1];
     ctx.lineWidth = 2;
@@ -1365,13 +1460,13 @@ function drawPlan(ctx, w, h, opts = {}) {
     ctx.strokeRect(X(d.x0), Y(d.z0), (d.x1 - d.x0 + 1) * s, (d.z1 - d.z0 + 1) * s);
     const label = `${m(d.x1 - d.x0 + 1)} × ${m(d.z1 - d.z0 + 1)} m`;
     ctx.font = '600 12px Inter, sans-serif';
-    ctx.fillStyle = '#c8572c';
+    ctx.fillStyle = DRAW_ACCENT;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'bottom';
     ctx.fillText(label, X(d.x0), Y(d.z0) - 4);
   }
   if (opts.hover && !opts.drag) {
-    ctx.strokeStyle = '#c8572c';
+    ctx.strokeStyle = DRAW_ACCENT;
     ctx.lineWidth = 1.5;
     ctx.strokeRect(X(opts.hover[0]), Y(opts.hover[1]), s, s);
   }
@@ -1401,7 +1496,7 @@ function drawPlan(ctx, w, h, opts = {}) {
   if (opts.opening) {
     const cellsSel = opts.opening.cells;
     const [x0, z0] = cellsSel[0], [x1, z1] = cellsSel[cellsSel.length - 1];
-    ctx.strokeStyle = '#c8572c';
+    ctx.strokeStyle = DRAW_ACCENT;
     ctx.lineWidth = 2.5;
     ctx.strokeRect(X(x0) - 2, Y(z0) - 2, X(x1 + 1) - X(x0) + 4, Y(z1 + 1) - Y(z0) + 4);
   }
@@ -2284,7 +2379,7 @@ const DISCLAIMER = 'This is an indicative estimate for early planning, prepared 
 
 function pdfHeader(doc, title) {
   const W = doc.internal.pageSize.getWidth();
-  doc.setFillColor(200, 87, 44);
+  doc.setFillColor(81, 87, 214);
   doc.rect(0, 0, W, 3, 'F');
   doc.setFont('helvetica', 'bold'); doc.setFontSize(16); doc.setTextColor(31, 35, 40);
   doc.text(title, 14, 16);
@@ -2571,7 +2666,7 @@ async function exportBoqPdf() {
     doc.autoTable({ startY: y + 2, theme: 'plain', styles: { fontSize: 9, cellPadding: 1.2 }, body: rows, columnStyles: { 0: { textColor: 110, cellWidth: 60 } } });
     if (o.suggestions?.length) {
       doc.autoTable({
-        ...tbl, startY: doc.lastAutoTable.finalY + 3, headStyles: { fillColor: [200, 87, 44] },
+        ...tbl, startY: doc.lastAutoTable.finalY + 3, headStyles: { fillColor: [81, 87, 214] },
         head: [['Substitute', 'With', 'Saving', 'Trade-off']],
         body: o.suggestions.map((x) => [t(x.swap_from), t(x.swap_to), inr.format(x.saving), t(x.note)]),
         columnStyles: { 2: { halign: 'right', cellWidth: 26 }, 3: { cellWidth: 80 } },
@@ -2950,12 +3045,12 @@ function drawStairSection(ctx, X, Y, s, fs, zc) {
 function drawSectionMarker(ctx, X, Y, s, fs) {
   const z = sectionZ(), y = Y(z) + s / 2;
   ctx.save();
-  ctx.strokeStyle = '#c8572c'; ctx.lineWidth = 1.4 * fs; ctx.setLineDash([10 * fs, 4 * fs, 2 * fs, 4 * fs]);
+  ctx.strokeStyle = DRAW_ACCENT; ctx.lineWidth = 1.4 * fs; ctx.setLineDash([10 * fs, 4 * fs, 2 * fs, 4 * fs]);
   // markers sit outside the window marks and the side dimension line
   const left = X(0) - 50 * fs, right = X(S.nx) + 34 * fs;
   ctx.beginPath(); ctx.moveTo(left + 8 * fs, y); ctx.lineTo(right - 8 * fs, y); ctx.stroke(); ctx.setLineDash([]);
   for (const x of [left, right]) {
-    ctx.fillStyle = '#c8572c';
+    ctx.fillStyle = DRAW_ACCENT;
     ctx.beginPath(); ctx.arc(x, y, 8 * fs, 0, Math.PI * 2); ctx.fill();
     ctx.beginPath(); ctx.moveTo(x - 6 * fs, y - 9 * fs); ctx.lineTo(x, y - 17 * fs); ctx.lineTo(x + 6 * fs, y - 9 * fs); ctx.fill();
     ctx.fillStyle = '#fff'; ctx.font = `700 ${10 * fs}px Inter, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -3040,7 +3135,7 @@ function drawPin(ctx, x, y, label, open, selected) {
   ctx.save();
   ctx.beginPath();
   ctx.arc(x, y, 10, 0, Math.PI * 2);
-  ctx.fillStyle = open ? '#c8572c' : '#9aa0a6';
+  ctx.fillStyle = open ? DRAW_ACCENT : '#9aa0a6';
   ctx.fill();
   ctx.lineWidth = selected ? 3 : 1.5;
   ctx.strokeStyle = selected ? '#1f2328' : '#ffffff';
@@ -3080,6 +3175,7 @@ function shade(hex, amt) {
 }
 
 function initUI() {
+  applyLook();
   // type picker
   $('typePicker').innerHTML = TYPES.map((t, i) =>
     `<button class="swatch${t === S.paintType ? ' active' : ''}" data-type="${t}" title="${TYPE_INFO[t].label} (${i + 1})">
@@ -3140,6 +3236,11 @@ function initUI() {
   window.addEventListener('architech:layout', () => { resize3d(); renderPlan(); });
 
   $('showRoof').addEventListener('change', (e) => { S.showRoof = e.target.checked; rebuild3d(); });
+  $('lookSel').addEventListener('change', (e) => {
+    S.look = e.target.value;
+    try { localStorage.setItem('architech.look', S.look); } catch { /* not remembered */ }
+    applyLook(); rebuild3d();
+  });
   $('cutLevel').addEventListener('input', (e) => { S.cutLevel = +e.target.value; syncControls(); rebuild3d(); });
 
   $('generateBtn').addEventListener('click', () => {

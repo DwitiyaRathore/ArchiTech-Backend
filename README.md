@@ -44,12 +44,15 @@ Web-based 3D construction planning and material cost estimation.
 ### Workspace
 
 - The model fills the screen. Tools sit in a **floating toolbar** at the bottom (block tools in 3D, drawing tools on
-  the plan); camera presets (3D, top, front, side), roof toggle and level cut sit top-right of the 3D view.
+  the plan); camera presets (3D, top, front, side), the look, roof toggle and level cut sit top-right of the 3D view.
+- **Three looks for the 3D model**: *Smooth* (default — a plain architectural model, blocks merge into continuous
+  surfaces with soft shadows), *Blocks* (every 0.3 m block visible) and *Materials* (brick, concrete, terrace tiles
+  and wood). Your choice is remembered in the browser.
 - The left **Design** panel holds dimensions, rooms and the door/window schedule. The right panel has three tabs:
   **Inspector** (options for the active tool or the selected room, door, window, stair, shape or roof — it opens by
   itself when there is something to show), **Estimate** and **Checks**. Hide either panel with its arrow or the
   `[` and `]` keys. The total cost always shows in the top bar.
-- **Light (Studio) and dark (Obsidian) themes** — follows the system setting until you pick one.
+- **Light (Studio) and dark (Obsidian) themes** with rounded floating panels — follows the system setting until you pick one.
 - **Ctrl/⌘+K** opens a command box: type to find any tool, view, drawing, floor, export or finish preset.
   Single keys pick tools: A/R/P in 3D; M room, W wall, D door, N window, E erase, X cut, B slab, S stairs,
   O shapes, F roof, C comment on the plan; 1–5 pick the block type.

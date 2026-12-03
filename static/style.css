@@ -4,7 +4,7 @@
   --ink: #1f2328;
   --muted: #6b6f76;
   --line: #e3e0da;
-  --accent: #c8572c;
+  --accent: #5157d6;
   --accent-ink: #ffffff;
   --soft: #f7f5f1;
   --ok: #2f7d4f;
@@ -36,7 +36,7 @@ button, input, select { font: inherit; color: inherit; }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 16px; }
 .logo {
   width: 22px; height: 22px; border-radius: 5px; background:
-    linear-gradient(135deg, var(--accent) 50%, #e08a5f 50%);
+    linear-gradient(135deg, var(--accent), #8a6cf0);
 }
 .project-name {
   flex: 1; max-width: 320px; border: 1px solid transparent; background: transparent;
