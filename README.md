@@ -45,11 +45,25 @@ Web-based 3D construction planning and material cost estimation.
      Revit, BricsCAD and LibreCAD. Floors side by side; layers A-WALL (wall outlines), A-GLAZ (windows), A-DOOR
      (leaves and swings), A-AREA / A-AREA-IDEN (room outlines, names and areas), A-STRS (stairs), A-ROOF (roof
      forms) and A-ANNO-DIMS (dimension chains); door and window marks match the schedule.
-10. Export a **Bill of Quantities PDF** (summary, payment schedule, materials, detailed BoQ, room finish schedule,
+10. **Editing and detail tools**:
+    - **Select** (V): drag around part of a plan, then move it (arrow keys or drag), copy it beside itself, mirror it
+      left-right or front-back, rotate it 90° or clear it. Walls, doors, windows, rooms, stairs and furniture move
+      together; slabs stay. **Redo** (Ctrl/⌘+Shift+Z) next to Undo.
+    - **Stair types**: dog-legged, straight, L-shaped (mirrorable) and spiral, each drawn on plans, in 3D and in the
+      DXF, with tread and width checks.
+    - **Arched doors and windows**: tick *Arched head* on a selected opening; elevations show a semicircular head.
+    - **Furniture and fixtures** (U): beds, wardrobe, desk, sofa, armchair, coffee table, TV unit, dining set,
+      kitchen counter, fridge, WC, basin, shower, bathtub and car, placed to 5 cm and rotated in 90° steps; drawn on
+      plans and PDFs, as blocks in 3D and on layer A-FURN in the DXF. Not part of the construction estimate.
+    - **Site & bye-laws** (Design panel): plot size and position, minimum setbacks, FAR / FSI, ground coverage and
+      height limits. Checks report breaches; the **Site** drawing shows the plot, setback line, footprint and
+      measured setbacks; the drawings PDF adds a site plan sheet and the DXF adds plot (C-PROP) and setback
+      (C-SETB) lines.
+11. Export a **Bill of Quantities PDF** (summary, payment schedule, materials, detailed BoQ, room finish schedule,
    door/window schedule, budget review, assumptions, disclaimer, one plan sheet per floor, elevations and section),
    the **drawings PDF** (plans, elevations, section), or a
    **CSV for Excel**.
-11. **Save / Open** the project as a file to share it with a contractor or keep a backup.
+12. **Save / Open** the project as a file to share it with a contractor or keep a backup.
 
 ### Workspace
 
