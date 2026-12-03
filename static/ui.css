@@ -1,83 +1,86 @@
 /* ============================================================
    ui.css — viewport-first workspace with a soft, rounded look:
-   floating card panels, pill controls, sky / blush / rose palette.
+   floating card panels, pill controls, Gothic noir palette.
    Studio (light) and Obsidian (dark) themes. Loaded after
    style.css and overrides it; component styles there stay in use.
    ============================================================ */
 
 :root, [data-theme="light"] {
-  /* chosen palette, each colour on its own (no blending): light steel-grey page (#C9D0D6),
-     sky cards (Stormy morning #BDDDFC), white fields, icon chips and total card; blush and deep rose
-     (Pastel garden #F0B8B8, #C75F71) as small highlights; black main buttons (Gothic noir) */
-  --bg: #C9D0D6;
-  --card: #BDDDFC;
-  --card-line: rgba(20, 20, 20, .08);
-  --field: #FFFFFF;
-  --panel: #FFFFFF;
-  --panel-2: #F3F5F8;
-  --ink: #141414;
-  --muted: #5B5E63;
-  --line: #E2E4E8;
-  --accent: #C75F71;
-  --accent-2: #F0B8B8;
-  --accent-ink: #141414;
-  --accent-soft: #F0B8B8;
-  --soft-ink: #141414;
+  /* Gothic noir only: taupe page #988686, light-grey cards #D1D0D0,
+     deep taupe #5C4E4E for highlights, black #000000 for text and main buttons */
+  --bg: #988686;
+  --card: #D1D0D0;
+  --card-line: rgba(0, 0, 0, .1);
+  --field: transparent;
+  --field-line: #988686;
+  --panel: #D1D0D0;
+  --panel-2: rgba(0, 0, 0, .05);
+  --ink: #000000;
+  --muted: rgba(0, 0, 0, .66);
+  --line: rgba(0, 0, 0, .14);
+  --accent: #5C4E4E;
+  --accent-2: #988686;
+  --accent-ink: #D1D0D0;
+  --accent-soft: #5C4E4E;
+  --soft-ink: #D1D0D0;
   --primary: #000000;
-  --primary-ink: #FFFFFF;
-  --model-shade: #A2AE9D;
-  --soft: #EEF1F5;
-  --ok: #1F7A4A; --ok-bg: #E4F3EA;
-  --warn: #B4462A; --warn-bg: #FBEAE4;
-  --note-bg: #FFF8E8; --note-line: #F1E1BB; --note-ink: #6A4D14;
-  --stage: #FAF8F7;
-  --well: #EAF3FD;
-  --chip: #FFFFFF;
-  --chip-ink: #141414;
-  --hero-a: #FFFFFF;
-  --hero-b: #FFFFFF;
-  --float: rgba(255, 255, 255, .86);
-  --float-line: rgba(20, 20, 20, .07);
-  --shadow: 0 10px 30px -8px rgba(20, 20, 20, .16), 0 2px 6px rgba(20, 20, 20, .05);
-  --shadow-sm: 0 1px 2px rgba(20, 20, 20, .06), 0 2px 8px -2px rgba(20, 20, 20, .07);
+  --primary-ink: #D1D0D0;
+  --soft: rgba(0, 0, 0, .07);
+  --ok: #1F6B44; --ok-bg: rgba(31, 107, 68, .14);
+  --warn: #8E2F1B; --warn-bg: rgba(142, 47, 27, .12);
+  --note-bg: #D1D0D0; --note-line: #5C4E4E; --note-ink: #000000;
+  --stage: #D1D0D0;
+  --well: #D1D0D0;
+  --chip: #5C4E4E;
+  --chip-ink: #D1D0D0;
+  --hero-a: #5C4E4E;
+  --hero-b: #5C4E4E;
+  --hero-ink: #D1D0D0;
+  --band: #5C4E4E;
+  --float: rgba(209, 208, 208, .92);
+  --float-line: rgba(0, 0, 0, .1);
+  --shadow: 0 10px 30px -8px rgba(0, 0, 0, .28), 0 2px 6px rgba(0, 0, 0, .08);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, .1), 0 2px 8px -2px rgba(0, 0, 0, .1);
   --radius: 12px;
   --radius-lg: 18px;
   --ease: cubic-bezier(.2, .8, .2, 1);
   color-scheme: light;
 }
 [data-theme="dark"] {
-  /* the same colours for night work: near-black page, rose and blush stay as accents */
-  --bg: #0E1216;
-  --card: #171C22;
-  --card-line: #262D36;
-  --field: #1F252D;
-  --panel: #171C22;
-  --panel-2: #1F252D;
-  --ink: #F2F2F2;
-  --muted: #9AA3AD;
-  --line: #262D36;
-  --accent: #F0B8B8;
-  --accent-2: #C75F71;
-  --accent-ink: #141414;
-  --accent-soft: rgba(240, 184, 184, .16);
-  --soft-ink: #F0B8B8;
-  --primary: #F2F2F2;
-  --primary-ink: #0E1216;
-  --model-shade: #A2AE9D;
-  --soft: #20262E;
-  --ok: #6FD39B; --ok-bg: #12261B;
-  --warn: #FF9F86; --warn-bg: #2C1A16;
-  --note-bg: #221D12; --note-line: #3D3320; --note-ink: #E6CD96;
-  --stage: #121820;
-  --well: #12171D;
-  --chip: rgba(189, 221, 252, .13);
-  --chip-ink: #BDDDFC;
-  --hero-a: #1D2C3B;
-  --hero-b: #1D2C3B;
-  --float: rgba(23, 28, 34, .84);
-  --float-line: rgba(255, 255, 255, .07);
-  --shadow: 0 14px 36px -10px rgba(0, 0, 0, .6), 0 2px 6px rgba(0, 0, 0, .35);
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, .4);
+  /* Gothic noir at night: black page, deep-taupe cards, light-grey text and buttons */
+  --bg: #000000;
+  --card: #5C4E4E;
+  --card-line: rgba(209, 208, 208, .12);
+  --field: transparent;
+  --field-line: #988686;
+  --panel: #5C4E4E;
+  --panel-2: rgba(209, 208, 208, .06);
+  --ink: #D1D0D0;
+  --muted: rgba(209, 208, 208, .72);
+  --line: rgba(209, 208, 208, .16);
+  --accent: #988686;
+  --accent-2: #D1D0D0;
+  --accent-ink: #000000;
+  --accent-soft: #988686;
+  --soft-ink: #000000;
+  --primary: #D1D0D0;
+  --primary-ink: #000000;
+  --soft: rgba(209, 208, 208, .08);
+  --ok: #7FD3A2; --ok-bg: rgba(127, 211, 162, .14);
+  --warn: #FFA58E; --warn-bg: rgba(255, 165, 142, .14);
+  --note-bg: #5C4E4E; --note-line: #988686; --note-ink: #D1D0D0;
+  --stage: #000000;
+  --well: #000000;
+  --chip: #988686;
+  --chip-ink: #000000;
+  --hero-a: #000000;
+  --hero-b: #000000;
+  --hero-ink: #D1D0D0;
+  --band: #988686;
+  --float: rgba(92, 78, 78, .92);
+  --float-line: rgba(209, 208, 208, .1);
+  --shadow: 0 14px 36px -10px rgba(0, 0, 0, .7), 0 2px 6px rgba(0, 0, 0, .4);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, .5);
   color-scheme: dark;
 }
 
@@ -496,3 +499,17 @@ body.left-closed .edge-toggle.left, body.right-closed .edge-toggle.right { displ
 .sec-bar { background: var(--field); }
 .panel .rooms li, .panel .count { background: var(--field); }
 .bill td, .bill th { border-bottom-color: var(--card-line); }
+
+/* ── Gothic noir details ───────────────────────────── */
+.panel section input[type=number], .panel section input[type=text], .panel section input:not([type]),
+.panel section select, .panel section textarea { border: 1.5px solid var(--field-line); }
+.panel section input:focus, .panel section select:focus { border-color: var(--ink); box-shadow: 0 0 0 3px var(--soft); }
+.total, .total .muted, .total strong { color: var(--hero-ink); }
+.total .muted { opacity: .8; }
+.benchmark .band { background: var(--band); }
+.benchmark .bar { background: var(--soft); }
+.sec-bar { background: var(--soft); }
+.sec-bar i, [data-theme="dark"] .sec-bar i { background: var(--accent); }
+.insp-empty, .hub .card { background: var(--card); }
+.notice { border-radius: var(--radius); }
+.rtabs, .topbar .tabs, .total-pill, .chip, .icon-btn:hover { background-color: var(--panel); }
