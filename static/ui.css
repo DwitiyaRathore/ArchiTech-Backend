@@ -6,10 +6,13 @@
    ============================================================ */
 
 :root, [data-theme="light"] {
-  /* chosen palette: warm off-white page and white cards; sky blue (Stormy morning #BDDDFC) for icon
-     chips and the total card; blush and deep rose (Pastel garden #F0B8B8, #C75F71) as small
-     highlights; black main buttons (Gothic noir) */
-  --bg: #F1F0ED;
+  /* chosen palette, each colour on its own (no blending): light grey page (Gothic noir #D1D0D0),
+     sky cards (Stormy morning #BDDDFC), white fields, icon chips and total card; blush and deep rose
+     (Pastel garden #F0B8B8, #C75F71) as small highlights; black main buttons (Gothic noir) */
+  --bg: #D1D0D0;
+  --card: #BDDDFC;
+  --card-line: rgba(20, 20, 20, .08);
+  --field: #FFFFFF;
   --panel: #FFFFFF;
   --panel-2: #F3F5F8;
   --ink: #141414;
@@ -29,10 +32,10 @@
   --note-bg: #FFF8E8; --note-line: #F1E1BB; --note-ink: #6A4D14;
   --stage: #FAF8F7;
   --well: #EAF3FD;
-  --chip: #BDDDFC;
+  --chip: #FFFFFF;
   --chip-ink: #141414;
-  --hero-a: #BDDDFC;
-  --hero-b: #BDDDFC;
+  --hero-a: #FFFFFF;
+  --hero-b: #FFFFFF;
   --float: rgba(255, 255, 255, .86);
   --float-line: rgba(20, 20, 20, .07);
   --shadow: 0 10px 30px -8px rgba(20, 20, 20, .16), 0 2px 6px rgba(20, 20, 20, .05);
@@ -45,6 +48,9 @@
 [data-theme="dark"] {
   /* the same colours for night work: near-black page, rose and blush stay as accents */
   --bg: #0E1216;
+  --card: #171C22;
+  --card-line: #262D36;
+  --field: #1F252D;
   --panel: #171C22;
   --panel-2: #1F252D;
   --ink: #F2F2F2;
@@ -482,3 +488,11 @@ body.left-closed .edge-toggle.left, body.right-closed .edge-toggle.right { displ
   /* drawers need their own ground over the viewport */
   .panel.left, .panel.right { background: var(--bg); padding: 0 8px; border-radius: 16px; box-shadow: var(--shadow); }
 }
+
+/* ── Solid colours: grey page, sky cards ───────────── */
+.panel section { background: var(--card); border-color: var(--card-line); }
+.panel section input[type=number], .panel section input[type=text], .panel section input:not([type]),
+.panel section select, .panel section textarea { background: var(--field); }
+.sec-bar { background: var(--field); }
+.panel .rooms li, .panel .count { background: var(--field); }
+.bill td, .bill th { border-bottom-color: var(--card-line); }
