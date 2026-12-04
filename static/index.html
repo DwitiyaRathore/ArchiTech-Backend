@@ -37,12 +37,13 @@
       <img class="brand-name brand-word dark-only" src="/static/brand/vayastu-wordmark-dark.svg" alt="" height="13">
     </div>
     <input id="projectName" class="project-name" value="My House" aria-label="Design name">
-    <button id="projectChip" class="chip" title="Open the Project tab"></button>
+    <button id="projectChip" class="chip" title="Open the Team tab"></button>
 
     <nav class="tabs" role="tablist" aria-label="Workspace">
+      <button role="tab" data-view="projects"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Projects</button>
       <button role="tab" data-view="3d" class="active"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12 4 7.5M12 12l8-4.5M12 12v9"/></svg>3D</button>
       <button role="tab" data-view="2d"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="1.5"/><path d="M4 12h8v8M12 4v4"/></svg>Plan</button>
-      <button role="tab" data-view="hub"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Project</button>
+      <button role="tab" data-view="hub"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Team</button>
     </nav>
     <span class="floor-pick" id="floorPick" hidden>
       <select id="floorSel" aria-label="Floor being edited"></select>
@@ -69,15 +70,21 @@
         <div class="menu-list">
           <button id="openBtn" title="Open a project file from your computer">Open project file…</button>
           <button id="saveBtn" title="Download the project as a file">Download project file</button>
-          <button id="exportPlanBtn">Drawings PDF, to scale (plans, elevations, section)…</button>
-          <button id="dxfBtn">Drawings for CAD (DXF: AutoCAD, SketchUp, Revit)</button>
-          <button id="csvBtn">Bill of quantities for Excel (CSV)</button>
           <a href="/static/legal.html" target="_blank" rel="noopener">Disclaimer &amp; notices</a>
         </div>
       </details>
       <input id="openFile" type="file" accept=".json,application/json" hidden>
-      <button id="saveRevBtn" class="btn" title="Save a new revision to the team workspace">Save revision</button>
-      <button id="exportBoqBtn" class="btn primary" title="Export the bill of quantities as PDF">BoQ PDF</button>
+      <button id="saveRevBtn" class="btn" title="Save a new revision to the team workspace" hidden>Save revision</button>
+      <details class="menu">
+        <summary class="btn primary">Export</summary>
+        <div class="menu-list">
+          <button id="exportBoqBtn"><b>Bill of quantities</b><small>PDF with costs, materials and schedules</small></button>
+          <button id="exportPlanBtn"><b>Drawings</b><small>PDF to scale: plans, elevations, section</small></button>
+          <button id="dxfBtn"><b>CAD drawings</b><small>DXF for AutoCAD, SketchUp, Revit</small></button>
+          <button id="modelBtn"><b>3D model or 3D print</b><small>GLB, OBJ for Blender and others · STL</small></button>
+          <button id="csvBtn"><b>Spreadsheet</b><small>CSV bill of quantities for Excel</small></button>
+        </div>
+      </details>
     </div>
   </header>
 
@@ -98,9 +105,10 @@
       </div>
       <section>
         <h2><span class="hi"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12 4 7.5M12 12l8-4.5M12 12v9"/></svg></span>Structure</h2>
+        <div class="foot-pick" id="footPick" role="radiogroup" aria-label="House shape"></div>
         <div class="dims">
-          <label>Length (m)<input id="dimL" type="number" min="1.2" max="30" step="0.3" value="9"></label>
-          <label>Width (m)<input id="dimW" type="number" min="1.2" max="30" step="0.3" value="7.5"></label>
+          <label id="dimLWrap"><span id="dimLLabel">Length (m)</span><input id="dimL" type="number" min="1.2" max="30" step="0.3" value="9"></label>
+          <label id="dimWWrap">Width (m)<input id="dimW" type="number" min="1.2" max="30" step="0.3" value="7.5"></label>
           <label>Height (m)<input id="dimH" type="number" min="0.9" max="6" step="0.3" value="3"></label>
         </div>
         <div class="dims two">
@@ -122,6 +130,7 @@
             <option value="ss">Stainless steel railing</option><option value="glass">Glass railing</option>
           </select>
         </label>
+        <input type="hidden" id="footSel" value="rect">
         <button id="generateBtn" class="btn primary block">Generate model</button>
         <p class="note" id="gridNote"></p>
       </section>
@@ -165,6 +174,7 @@
         <div id="view3d" class="view"></div>
         <div id="view2d" class="view" hidden><canvas id="planCanvas" role="img" aria-label="2D drawing of the design: floor plan, elevation or section"></canvas></div>
         <div id="viewHub" class="view hub-view" hidden></div>
+        <div id="viewProjects" class="view hub-view" hidden></div>
 
         <!-- panel toggles on the viewport edges -->
         <button class="edge-toggle left" data-collapse="left" title="Show the design panel ( [ )" aria-label="Show design panel">
@@ -221,22 +231,29 @@
             <span class="dock-sep"></span>
             <div class="swatches" id="typePicker"></div>
           </div>
+          <div class="dock-row dock-sub plan-only" data-float-view="2d" data-sub="draw">
+            <button data-tool="wall" title="Wall (W)"><svg viewBox="0 0 24 24"><path d="M4 7h16v4H4zM4 13h16v4H4z"/></svg><span>Wall</span></button>
+            <button data-tool="room" title="Room (M)"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="1" stroke-dasharray="3 2"/></svg><span>Room</span></button>
+            <button data-tool="shape" title="Circles, ovals, polygons and bays (O)"><svg viewBox="0 0 24 24"><circle cx="9" cy="12" r="5"/><path d="m16 6 4 2.3v4.6L16 15.2l-4-2.3"/></svg><span>Shapes</span></button>
+            <button data-tool="erase" title="Erase walls (E)"><svg viewBox="0 0 24 24"><path d="m7 21-4-4L14 6l6 6-9 9z"/><path d="M11 21h10"/></svg><span>Erase</span></button>
+          </div>
+          <div class="dock-row dock-sub plan-only" data-float-view="2d" data-sub="open">
+            <button data-tool="door" title="Door (D)"><svg viewBox="0 0 24 24"><path d="M5 20V4h1v16M6 4a14 14 0 0 1 13 13"/><path d="M3 20h18"/></svg><span>Door</span></button>
+            <button data-tool="window" title="Window (N)"><svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12"/><path d="M12 6v12M4 12h16"/></svg><span>Window</span></button>
+          </div>
+          <div class="dock-row dock-sub plan-only" data-float-view="2d" data-sub="build">
+            <button data-tool="stairs" title="Stairs (S)"><svg viewBox="0 0 24 24"><path d="M3 20h5v-5h5v-5h5V5h3"/></svg><span>Stairs</span></button>
+            <button data-tool="roof" title="Domes, cones, spires and pitched roofs (F)"><svg viewBox="0 0 24 24"><path d="M3 12 12 4l9 8"/><path d="M5 11v9h14v-9"/></svg><span>Roof</span></button>
+            <button data-tool="slab" title="Add floor and roof slab (B)"><svg viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/></svg><span>Slab</span></button>
+            <button data-tool="cut" title="Cut an area out of this floor (X)"><svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12"/></svg><span>Cut</span></button>
+          </div>
           <div class="dock-row plan-only" data-float-view="2d">
             <div class="seg tools" id="tool2d">
               <button data-tool="select" title="Select, move, copy, mirror (V)"><svg viewBox="0 0 24 24"><path d="M4 4h4M4 4v4M20 4h-4M20 4v4M4 20h4M4 20v-4M20 20h-4M20 20v-4"/><path d="m10 10 7 3-3 1-1 3z"/></svg><span>Select</span></button>
-              <button data-tool="room" class="active" title="Room (M)"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="1" stroke-dasharray="3 2"/></svg><span>Room</span></button>
-              <button data-tool="wall" title="Wall (W)"><svg viewBox="0 0 24 24"><path d="M4 7h16v4H4zM4 13h16v4H4z"/></svg><span>Wall</span></button>
-              <button data-tool="door" title="Door (D)"><svg viewBox="0 0 24 24"><path d="M5 20V4h1v16M6 4a14 14 0 0 1 13 13"/><path d="M3 20h18"/></svg><span>Door</span></button>
-              <button data-tool="window" title="Window (N)"><svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12"/><path d="M12 6v12M4 12h16"/></svg><span>Window</span></button>
-              <button data-tool="erase" title="Erase walls (E)"><svg viewBox="0 0 24 24"><path d="m7 21-4-4L14 6l6 6-9 9z"/><path d="M11 21h10"/></svg><span>Erase</span></button>
-              <span class="dock-sep"></span>
-              <button data-tool="cut" title="Cut an area out of this floor (X)"><svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12"/></svg><span>Cut</span></button>
-              <button data-tool="slab" title="Add floor and roof slab (B)"><svg viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/></svg><span>Slab</span></button>
-              <button data-tool="stairs" title="Stairs (S)"><svg viewBox="0 0 24 24"><path d="M3 20h5v-5h5v-5h5V5h3"/></svg><span>Stairs</span></button>
-              <button data-tool="shape" title="Circles, ovals, polygons and bays (O)"><svg viewBox="0 0 24 24"><circle cx="9" cy="12" r="5"/><path d="m16 6 4 2.3v4.6L16 15.2l-4-2.3"/></svg><span>Shapes</span></button>
+              <button data-group="draw" title="Draw: walls (W), rooms (M), round and polygonal shapes (O), erase (E)"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13 7 4 4"/></svg><span>Draw</span></button>
+              <button data-group="open" title="Openings: doors (D) and windows (N)"><svg viewBox="0 0 24 24"><path d="M5 20V4h1v16M6 4a14 14 0 0 1 13 13"/><path d="M3 20h18"/></svg><span>Openings</span></button>
+              <button data-group="build" title="Build: stairs (S), roofs (F), slabs (B), cut-outs (X)"><svg viewBox="0 0 24 24"><path d="M3 20h5v-5h5v-5h5V5h3"/></svg><span>Build</span></button>
               <button data-tool="furniture" title="Furniture and fixtures (U)"><svg viewBox="0 0 24 24"><path d="M4 12V8a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v4"/><path d="M3 12h18v5H3zM5 17v2M19 17v2"/></svg><span>Furniture</span></button>
-              <button data-tool="roof" title="Domes, cones, spires and pitched roofs (F)"><svg viewBox="0 0 24 24"><path d="M3 12 12 4l9 8"/><path d="M5 11v9h14v-9"/></svg><span>Roof</span></button>
-              <span class="dock-sep"></span>
               <button data-tool="comment" title="Review comment (C)"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span>Comment</span></button>
             </div>
           </div>
@@ -416,6 +433,32 @@
       <div class="pdf-actions">
         <button class="btn" value="cancel">Cancel</button>
         <button class="btn primary" id="pdfGo" value="ok">Export PDF</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 3D model export -->
+  <dialog id="modelDialog" class="pdf-dialog" aria-labelledby="mdlTitle">
+    <form method="dialog">
+      <h3 id="mdlTitle">Export 3D model</h3>
+      <p class="note">The base model: walls, slabs, openings, stairs and roofs, without furniture.</p>
+      <div class="fmt-cards">
+        <label><input type="radio" name="mdlFmt" value="glb" checked><b>GLB</b><span>Blender, 3ds Max, Unreal, Unity, web viewers</span></label>
+        <label><input type="radio" name="mdlFmt" value="obj"><b>OBJ</b><span>SketchUp, Rhino, Revit and most 3D tools</span></label>
+        <label><input type="radio" name="mdlFmt" value="stl"><b>STL</b><span>3D printing (one watertight shell)</span></label>
+      </div>
+      <div id="mdlPrint" class="dims two" hidden>
+        <label>Print scale
+          <select id="mdlScale"><option value="50">1:50</option><option value="100" selected>1:100</option><option value="200">1:200</option><option value="500">1:500</option></select>
+        </label>
+        <label class="check" id="mdlSpreadWrap"><input type="checkbox" id="mdlSpread" checked> Floors side by side</label>
+      </div>
+      <label class="check"><input type="checkbox" id="mdlHoles" checked> Doors and windows as openings</label>
+      <label class="check"><input type="checkbox" id="mdlRoof" checked> Include the roof</label>
+      <p id="mdlInfo" class="note" role="status"></p>
+      <div class="pdf-actions">
+        <button class="btn" value="cancel">Cancel</button>
+        <button class="btn primary" id="mdlGo" value="ok">Export</button>
       </div>
     </form>
   </dialog>

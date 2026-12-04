@@ -72,7 +72,8 @@ export function initHub(app) {
       saveRev.textContent = 'Save revision';
     }
     saveRev.disabled = !!H.project && locked();
-    app.setLocked(locked(), H.project ? `Rev ${H.baseRev} is ${H.project.status} and locked. Move it back to Draft in the Project tab to edit.` : '');
+    saveRev.hidden = !H.project;                     // sharing starts from the Team tab
+    app.setLocked(locked(), H.project ? `Rev ${H.baseRev} is ${H.project.status} and locked. Move it back to Draft in the Team tab to edit.` : '');
   }
 
   async function loadMeta() {
@@ -117,7 +118,7 @@ export function initHub(app) {
 
   function needMe() {
     if (H.me) return true;
-    alert('Choose who you are working as (top of the Project tab) first.');
+    alert('Choose who you are working as (top of the Team tab) first.');
     app.showHub();
     return false;
   }
@@ -552,7 +553,7 @@ export function initHub(app) {
     pins: () => H.comments.map((c, i) => ({ ...c, n: i + 1, selected: c.id === H.selectedComment })).filter((c) => c.x != null),
     pendingPin: () => H.pendingPin,
     async planClick(x, z) {
-      if (!H.project) { alert('Comments are shared with your team, so they need a team project. Create one in the Project tab first.'); return; }
+      if (!H.project) { alert('Comments are shared with your team, so they need a team project. Create one in the Team tab first.'); return; }
       if (!needMe()) return;
       const hit = H.comments.find((c) => c.x != null && (c.floor || 0) === app.getFloor() && Math.abs(c.x - x) <= 1 && Math.abs(c.z - z) <= 1);
       if (hit) { H.selectedComment = hit.id; app.redrawPlan(); renderCommentForm(); return; }
@@ -571,7 +572,7 @@ export function initHub(app) {
   function renderCommentForm() {
     const box = document.getElementById('commentPanel');
     if (!box) return;
-    if (!H.project) { box.innerHTML = '<p class="note">Comments need a team project. Create one in the Project tab.</p>'; return; }
+    if (!H.project) { box.innerHTML = '<p class="note">Comments need a team project. Create one in the Team tab.</p>'; return; }
     const sel = H.comments.find((c) => c.id === H.selectedComment);
     const open = H.comments.filter((c) => c.status === 'Open');
     let html = '';
@@ -585,7 +586,7 @@ export function initHub(app) {
     } else {
       html += '<p class="note">Click on the plan to pin a comment. Click a pin to read it.</p>';
     }
-    html += `<p class="note">${open.length} open comment${open.length === 1 ? '' : 's'} · full list in the Project tab.</p>`;
+    html += `<p class="note">${open.length} open comment${open.length === 1 ? '' : 's'} · full list in the Team tab.</p>`;
     box.innerHTML = html;
     box.querySelector('#commentCancel')?.addEventListener('click', () => { H.pendingPin = null; renderCommentForm(); app.redrawPlan(); });
     box.querySelector('#commentForm')?.addEventListener('submit', (e) => {

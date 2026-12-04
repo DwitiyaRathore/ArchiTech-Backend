@@ -141,7 +141,8 @@ function commands() {
   const list = [
     ['3D model', 'View', view('3d')],
     ['Floor plan', 'View', drawing('plan')],
-    ['Project workspace (team, revisions, schedule)', 'View', view('hub')],
+    ['Projects (open, start, duplicate, delete)', 'View', view('projects')],
+    ['Team workspace (revisions, schedule, comments)', 'View', view('hub')],
     ['Front elevation', 'Drawing', drawing('elevation', 'front')],
     ['Back elevation', 'Drawing', drawing('elevation', 'back')],
     ['Left side elevation', 'Drawing', drawing('elevation', 'left')],
@@ -184,6 +185,7 @@ function commands() {
     ['Export BoQ PDF', 'Export', click('#exportBoqBtn')],
     ['Export drawings PDF (to scale)', 'Export', click('#exportPlanBtn')],
     ['Export drawings for CAD (DXF)', 'Export', click('#dxfBtn')],
+    ['Export 3D model (GLB, OBJ) or STL for 3D printing', 'Export', click('#modelBtn')],
     ['Export BoQ for Excel (CSV)', 'Export', click('#csvBtn')],
     ['Download project file', 'File', click('#saveBtn')],
     ['Open project file…', 'File', click('#openBtn')],

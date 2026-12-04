@@ -10,6 +10,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { initHub } from './hub.js';
+import { buildModel, exportModel, modelStats } from './export3d.js';
+import { initProjects } from './projects.js';
 
 const VOXEL_M = 0.3;
 const CELL_AREA = VOXEL_M * VOXEL_M;
@@ -62,7 +64,7 @@ const S = {
   view: '3d',
   tool3d: 'add',
   paintType: 'wall',
-  tool2d: 'room',
+  tool2d: 'select',
   showRoof: true,
   showDims: (() => { try { return localStorage.getItem('architech.dims') !== 'off'; } catch { return true; } })(),
   look: (() => { try { return localStorage.getItem('architech.look') || 'smooth'; } catch { return 'smooth'; } })(),
@@ -90,34 +92,78 @@ const parse = (k) => k.split(',').map(Number);
 const inBounds = (x, y, z) => x >= 0 && x < S.nx && z >= 0 && z < S.nz && y >= 0 && y <= S.ny + 1;
 
 // ── Model generation ────────────────────────────────────────
+// The starting house can be any of these footprints; round and polygonal
+// ones keep their true outline, so their radius can be changed later.
+const FOOTPRINTS = { rect: 'Rectangle', l: 'L-shape', u: 'U-shape', bay: 'Rounded front', circle: 'Circle', oval: 'Oval', hexagon: 'Hexagon', octagon: 'Octagon' };
+const ROUND_FOOT = { circle: 1, hexagon: 1, octagon: 1 };            // one size: diameter = length
+function footprintPlan(kind, nx, nz) {
+  const all = (keep) => { const out = []; for (let x = 0; x < nx; x++) for (let z = 0; z < nz; z++) if (keep(x, z)) out.push([x, z]); return out; };
+  const room = (name, x0, z0, x1, z1, extra = {}) => ({ name, x0, z0, x1, z1, ...extra });
+  const sh = { circle: { kind: 'ellipse', cx: nx / 2, cz: nz / 2, rx: nx / 2, rz: nx / 2 }, oval: { kind: 'ellipse', cx: nx / 2, cz: nz / 2, rx: nx / 2, rz: nz / 2 },
+    hexagon: { kind: 'polygon', cx: nx / 2, cz: nz / 2, r: nx / 2, sides: 6, rot: 0 }, octagon: { kind: 'polygon', cx: nx / 2, cz: nz / 2, r: nx / 2, sides: 8, rot: 22.5 } }[kind];
+  if (sh) {
+    const inner = shapeOffset(sh, -1), [x0, z0, x1, z1] = shapeBounds(inner);
+    return { cells: shapeCells(sh), ring: true, rooms: [room('Living Room', x0, z0, x1, z1, { shape: inner, thick: 1 })] };
+  }
+  if (kind === 'l') {
+    const cx = Math.round(nx * 0.55), cz = Math.round(nz * 0.45);
+    return { cells: all((x, z) => !(x >= cx && z < cz)), rooms: [room('Living Room', 1, 1, cx - 2, nz - 2), room('Dining', cx - 1, cz + 1, nx - 2, nz - 2)] };
+  }
+  if (kind === 'u') {
+    const a = Math.round(nx * 0.34), b = Math.round(nx * 0.66), cz = Math.round(nz * 0.45);
+    return { cells: all((x, z) => !(x >= a && x < b && z < cz)),
+      rooms: [room('Bedroom', 1, 1, a - 2, nz - 2), room('Living Room', a - 1, cz + 1, b, nz - 2), room('Bedroom 2', b + 1, 1, nx - 2, nz - 2)] };
+  }
+  if (kind === 'bay') {
+    const r = Math.min(nx / 2, nz / 2), bay = { kind: 'semicircle', cx: nx / 2, cz: nz - r, r, rot: 90 };
+    const inside = new Set(shapeCells(bay).map(([x, z]) => x + ',' + z));
+    return { cells: all((x, z) => z < nz - r || inside.has(x + ',' + z)),
+      rooms: [room('Living Room', 1, 1, nx - 2, Math.ceil(nz - r) - 1), room('Bay', ...shapeBounds(shapeOffset(bay, -1)), { shape: shapeOffset(bay, -1) })] };
+  }
+  return { cells: all(() => true), rooms: [room('Living Room', 1, 1, nx - 2, nz - 2)] };
+}
+const FOOT_ICONS = { rect: '<rect x="3" y="5" width="18" height="14"/>', l: '<path d="M3 5h9v6h9v8H3z"/>', u: '<path d="M3 5h6v7h6V5h6v14H3z"/>',
+  bay: '<path d="M3 4h18v7a9 8 0 0 1-18 0z"/>', circle: '<circle cx="12" cy="12" r="9"/>', oval: '<ellipse cx="12" cy="12" rx="10" ry="7"/>',
+  hexagon: '<path d="M21 12 16.5 4.2h-9L3 12l4.5 7.8h9z"/>', octagon: '<path d="M8.3 3h7.4L21 8.3v7.4L15.7 21H8.3L3 15.7V8.3z"/>' };
+function setFoot(k) {
+  $('footSel').value = FOOTPRINTS[k] ? k : 'rect';
+  $('footPick').querySelectorAll('button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.foot === k)));
+  $('dimLLabel').textContent = ROUND_FOOT[k] ? 'Diameter (m)' : 'Length (m)';
+  $('dimWWrap').hidden = !!ROUND_FOOT[k];
+}
 function generate(Lm, Wm, Hm) {
+  const kind = $('footSel')?.value || 'rect';
   S.nx = clamp(Math.round(Lm / VOXEL_M), 4, MAX_XZ);
-  S.nz = clamp(Math.round(Wm / VOXEL_M), 4, MAX_XZ);
+  S.nz = ROUND_FOOT[kind] ? S.nx : clamp(Math.round(Wm / VOXEL_M), 4, MAX_XZ);
   S.ny = clamp(Math.round(Hm / VOXEL_M), 3, MAX_Y);
   const { nx, nz, ny } = S;
-  S.floors = [{ voxels: new Map(), rooms: [], stairs: [] }];
+  S.floors = [{ voxels: new Map(), rooms: [], stairs: [], walls: [] }];
   S.floor = 0;
   S.openingSpecs = {};
   S.sectionZ = null;
   S.selectedStair = null;
-  const v = S.voxels;
-
-  for (let x = 0; x < nx; x++) for (let z = 0; z < nz; z++) {
-    v.set(key(x, 0, z), 'floor');
-    v.set(key(x, ny + 1, z), 'roof');
+  S.wallSel = null;
+  const v = S.voxels, fp = footprintPlan(kind, nx, nz), inside = new Set(fp.cells.map(([x, z]) => x + ',' + z));
+  // outer walls: the footprint's edge (a shape's ring matches the room outline, so its radius stays editable)
+  const inner = fp.ring ? new Set(shapeCells(fp.rooms[0].shape).map(([x, z]) => x + ',' + z)) : null;
+  const edge = ([x, z]) => (inner ? !inner.has(x + ',' + z)
+    : [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, -1], [1, 0], [1, 1]].some(([dx, dz]) => !inside.has(x + dx + ',' + (z + dz))));
+  for (const c of fp.cells) {
+    v.set(key(c[0], 0, c[1]), 'floor');
+    v.set(key(c[0], ny + 1, c[1]), 'roof');
+    if (edge(c)) stampColumn(...c);
   }
-  for (let y = 1; y <= ny; y++) {
-    for (let x = 0; x < nx; x++) { v.set(key(x, y, 0), 'wall'); v.set(key(x, y, nz - 1), 'wall'); }
-    for (let z = 0; z < nz; z++) { v.set(key(0, y, z), 'wall'); v.set(key(nx - 1, y, z), 'wall'); }
-  }
 
-  // Sensible default openings: a front door and a window on each other wall.
+  // Sensible default openings: a front door and a window on each other side,
+  // on the first wall met coming in from outside.
   const cx = Math.floor(nx / 2), cz = Math.floor(nz / 2);
-  if (nx >= 6) placeOpening(cx, nz - 1, 'door');
-  if (nx >= 8) placeOpening(cx, 0, 'window');
-  if (nz >= 8) { placeOpening(0, cz, 'window'); placeOpening(nx - 1, cz, 'window'); }
+  const firstWall = (x, z, dx, dz) => { while (x >= 0 && z >= 0 && x < nx && z < nz && !isWallish(x, z)) { x += dx; z += dz; } return x >= 0 && z >= 0 && x < nx && z < nz ? [x, z] : null; };
+  const put = (p, type) => p && placeOpening(...p, type);
+  if (nx >= 6) put(firstWall(cx, nz - 1, 0, -1), 'door');
+  if (nx >= 8) put(firstWall(cx, 0, 0, 1), 'window');
+  if (nz >= 8) { put(firstWall(0, cz, 1, 0), 'window'); put(firstWall(nx - 1, cz, -1, 0), 'window'); }
 
-  S.rooms = [{ id: uid(), name: 'Living Room', x0: 1, z0: 1, x1: nx - 2, z1: nz - 2, color: ROOM_COLORS[0] }];
+  S.rooms = fp.rooms.map((r, i) => ({ id: uid(), color: ROOM_COLORS[i % ROOM_COLORS.length], ...r }));
   // Upper floors start as copies of the ground floor, with the front door
   // turned into a window (there is nothing to walk out to up there).
   const count = clamp(parseInt($('storeys').value, 10) || 1, 1, 4);
@@ -240,13 +286,6 @@ function stairGeom(st) {
   const perFlight = Math.ceil(risers / 2);
   return { alongX, long, short, landing, risers, perFlight, run: long - landing };
 }
-function stairWarnings(st) {
-  const g = stairGeom(st);
-  const out = [];
-  if (g.short * VOXEL_M < 1.8) out.push('narrow: each flight is under 0.9 m wide');
-  if (g.run * VOXEL_M / g.perFlight < 0.25) out.push(`steep: treads under 250 mm — make it at least ${m(Math.ceil(g.perFlight * 0.25 / VOXEL_M) + g.landing)} m long`);
-  return out;
-}
 // Cut (or restore) the slab over a stair: this floor's roof and the next floor's floor.
 function stairwell(st, f, cut) {
   if (f >= S.storeys - 1) return;                      // top floor: stair leads to a covered terrace
@@ -317,54 +356,16 @@ function renderStairPanel() {
   $('stairRemove').addEventListener('click', () => removeStairs(st.id));
 }
 
-// Plan symbol: outline, flight divider, landing, treads and an UP arrow.
-function drawStairs(ctx, st, X, Y, s, fs, { ghost = false, print = false } = {}) {
-  const g = stairGeom(st);
+// The stair void on the floor above a staircase.
+function drawStairVoid(ctx, st, X, Y, fs) {
   const x0 = X(st.x0), y0 = Y(st.z0), x1 = X(st.x1 + 1), y1 = Y(st.z1 + 1);
   ctx.save();
-  ctx.lineWidth = fs;
-  ctx.strokeStyle = ghost ? 'rgba(60,60,60,.55)' : '#3b3b3b';
-  if (ghost) ctx.setLineDash([5 * fs, 4 * fs]);
-  ctx.fillStyle = ghost ? 'rgba(255,255,255,.4)' : '#f3f1ec';
-  ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
-  ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
-  if (ghost) {
-    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.moveTo(x1, y0); ctx.lineTo(x0, y1); ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.fillStyle = '#555'; ctx.font = `600 ${11 * fs}px Inter, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText('STAIR VOID', (x0 + x1) / 2, (y0 + y1) / 2);
-    ctx.restore();
-    return;
-  }
-  // along x: flights are the top and bottom halves, landing on the right; along z: left/right halves, landing at top
-  const L = (u) => (g.alongX ? x0 + u * s : y1 - u * s);          // position along the run, from the start end
-  const mid = g.alongX ? (y0 + y1) / 2 : (x0 + x1) / 2;
-  const landingStart = L(g.run);
-  ctx.beginPath();
-  if (g.alongX) { ctx.moveTo(x0, mid); ctx.lineTo(landingStart, mid); ctx.moveTo(landingStart, y0); ctx.lineTo(landingStart, y1); }
-  else { ctx.moveTo(mid, y1); ctx.lineTo(mid, landingStart); ctx.moveTo(x0, landingStart); ctx.lineTo(x1, landingStart); }
-  for (let i = 1; i < g.perFlight; i++) {
-    const p = L((g.run * i) / g.perFlight);
-    if (g.alongX) { ctx.moveTo(p, y0); ctx.lineTo(p, y1); } else { ctx.moveTo(x0, p); ctx.lineTo(x1, p); }
-  }
-  ctx.stroke();
-  // arrow: up the first flight, across the landing, back down the second
-  const a1 = g.alongX ? (y0 + mid) / 2 : (x0 + mid) / 2, a2 = g.alongX ? (mid + y1) / 2 : (mid + x1) / 2;
-  const endL = L(g.run + g.landing / 2);
-  const pts = g.alongX
-    ? [[L(0.5), a2], [endL, a2], [endL, a1], [L(0.5), a1]]
-    : [[a1, L(0.5)], [a1, endL], [a2, endL], [a2, L(0.5)]];
-  ctx.strokeStyle = DRAW_ACCENT; ctx.lineWidth = 1.5 * fs;
-  ctx.beginPath(); ctx.moveTo(...pts[0]); pts.slice(1).forEach((p) => ctx.lineTo(...p)); ctx.stroke();
-  const [ex, ey] = pts[3], [px, py] = pts[2];
-  const ang = Math.atan2(ey - py, ex - px), hl = 6 * fs;
-  ctx.beginPath();
-  ctx.moveTo(ex, ey); ctx.lineTo(ex - hl * Math.cos(ang - 0.45), ey - hl * Math.sin(ang - 0.45));
-  ctx.moveTo(ex, ey); ctx.lineTo(ex - hl * Math.cos(ang + 0.45), ey - hl * Math.sin(ang + 0.45));
-  ctx.stroke();
-  ctx.fillStyle = DRAW_ACCENT; ctx.font = `700 ${10 * fs}px Inter, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText('UP', ...(g.alongX ? [L(1.2), a2] : [a1, L(1.2)]));
-  if (st.id === S.selectedStair && !print) { ctx.strokeStyle = DRAW_ACCENT; ctx.lineWidth = 2.5; ctx.strokeRect(x0 - 2, y0 - 2, x1 - x0 + 4, y1 - y0 + 4); }
+  ctx.lineWidth = fs; ctx.strokeStyle = 'rgba(60,60,60,.55)'; ctx.setLineDash([5 * fs, 4 * fs]);
+  ctx.fillStyle = 'rgba(255,255,255,.4)';
+  ctx.fillRect(x0, y0, x1 - x0, y1 - y0); ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+  ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.moveTo(x1, y0); ctx.lineTo(x0, y1); ctx.stroke();
+  ctx.fillStyle = '#555'; ctx.font = `600 ${11 * fs}px Inter, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('STAIR VOID', (x0 + x1) / 2, (y0 + y1) / 2);
   ctx.restore();
 }
 
@@ -374,31 +375,9 @@ const stairMat = new THREE.MeshLambertMaterial({ color: 0xb9b3aa });
 const stepGeo = new THREE.BoxGeometry(1, 1, 1);
 function rebuildStairs3d() {
   for (const c of [...stairGroup.children]) stairGroup.remove(c);
-  const L = storeyLevels();
-  S.floors.forEach((fl, f) => {
-    for (const st of fl.stairs || []) {
-      const base = f * L + 1, g = stairGeom(st), rise = L / (2 * g.perFlight);
-      if (base > S.cutLevel) continue;
-      if (st.type && st.type !== 'dogleg') { stairs3dTyped(st, f, (m3) => stairGroup.add(m3)); continue; }
-      const ox = st.x0 - S.nx / 2, oz = st.z0 - S.nz / 2, w = st.x1 - st.x0 + 1, d = st.z1 - st.z0 + 1;
-      const tread = g.run / g.perFlight, half = g.short / 2;
-      const box = (a0, a1, b0, b1, h) => {        // a: along the run, b: across; h: top height above base
-        const mesh = shadowed(new THREE.Mesh(stepGeo, stairMat));
-        const [sx, sz, cx, cz] = g.alongX
-          ? [a1 - a0, b1 - b0, ox + (a0 + a1) / 2, oz + (b0 + b1) / 2]
-          : [b1 - b0, a1 - a0, ox + (b0 + b1) / 2, oz + d - (a0 + a1) / 2];
-        mesh.scale.set(sx * 0.98, h, sz * 0.98);
-        mesh.position.set(cx, base + h / 2, cz);
-        stairGroup.add(mesh);
-      };
-      const near = g.alongX ? [half, g.short] : [0, half];      // first flight half (matches the plan arrow)
-      const far = g.alongX ? [0, half] : [half, g.short];
-      for (let i = 0; i < g.perFlight; i++) box(i * tread, (i + 1) * tread, ...near, (i + 1) * rise);
-      box(g.run, g.long, 0, g.short, g.perFlight * rise);
-      for (let j = 0; j < g.perFlight; j++) box(g.run - (j + 1) * tread, g.run - j * tread, ...far, (g.perFlight + j + 1) * rise);
-      void w;
-    }
-  });
+  S.floors.forEach((fl, f) => (fl.stairs || []).forEach((st) => {
+    if (f * storeyLevels() + 1 <= S.cutLevel) stairs3dTyped(st, f, (m3) => { m3.userData.storey = f; stairGroup.add(m3); });
+  }));
 }
 
 // ============================================================
@@ -539,6 +518,11 @@ function shiftModel(dx, dz) {
     for (const r of fl.rooms) { r.x0 += dx; r.x1 += dx; r.z0 += dz; r.z1 += dz; if (r.shape) r.shape = mv(r.shape); }
     for (const st of fl.stairs || []) { st.x0 += dx; st.x1 += dx; st.z0 += dz; st.z1 += dz; }
     for (const rf of fl.roofs || []) { rf.shape = mv(rf.shape); rf.cut = (rf.cut || []).map(([x, z]) => [x + dx, z + dz]); }
+    for (const w of fl.walls || []) {
+      [w.a, w.b] = [[w.a[0] + dx, w.a[1] + dz], [w.b[0] + dx, w.b[1] + dz]];
+      w.cells = (w.cells || []).map(([x, z]) => [x + dx, z + dz]);
+      w.base = Object.fromEntries(Object.entries(w.base).map(([k, c]) => { const [x, z] = k.split(',').map(Number); return [`${x + dx},${z + dz}`, c]; }));
+    }
   }
   S.openingSpecs = Object.fromEntries(Object.entries(S.openingSpecs).map(([k, v]) => {
     const [f, xz] = k.split('|'); const [x, z] = xz.split(',').map(Number);
@@ -747,6 +731,7 @@ function rebuildRoofs3d() {
   const L = storeyLevels();
   S.floors.forEach((fl, f) => {
     for (const rf of fl.roofs || []) {
+      const first = roofGroup.children.length;
       const base = f * L + S.ny + 1 + (rf.cut?.length ? 0 : 1);
       if (base > S.cutLevel || (f === S.storeys - 1 && !S.showRoof)) continue;
       const [x0, z0, x1, z1] = shapeBounds(rf.shape), step = 0.25;
@@ -792,6 +777,7 @@ function rebuildRoofs3d() {
           roofGroup.add(shadowed(new THREE.Mesh(g, gableMat)));
         }
       }
+      roofGroup.children.slice(first).forEach((c) => { c.userData.storey = f; });
     }
   });
 }
@@ -861,13 +847,9 @@ const ROOF_SHELL_M = 0.12;
 
 // ── Floors ──────────────────────────────────────────────────
 function copyFloor(fl) {
-  return {
-    voxels: new Map(fl.voxels),
-    rooms: fl.rooms.map((r) => ({ ...r, id: uid(), finish: r.finish ? { ...r.finish } : undefined })),
-    stairs: (fl.stairs || []).map((st) => ({ ...st, id: uid() })),
-    roofs: (fl.roofs || []).map((rf) => ({ ...rf, id: uid(), shape: { ...rf.shape }, cut: [...(rf.cut || [])] })),
-    furniture: (fl.furniture || []).map((it) => ({ ...it, id: uid() })),
-  };
+  const c = floorIn(JSON.parse(JSON.stringify(floorOut(fl))));
+  for (const k of FLOOR_LISTS) for (const it of c[k]) it.id = uid();
+  return c;
 }
 function copySpecs(from, to) {
   for (const k of Object.keys(S.openingSpecs)) if (k.startsWith(`${to}|`)) delete S.openingSpecs[k];
@@ -907,6 +889,7 @@ function areaEdit(d, mode) {
 }
 
 function setFloor(f) {
+  S.wallSel = null;
   S.floor = clamp(f, 0, S.storeys - 1);
   S.selectedRoom = null;
   S.selectedOpening = null;
@@ -973,9 +956,13 @@ function counts() {
 }
 
 // ── History (undo) ──────────────────────────────────────────
+// Per-floor collections besides the blocks; undo, autosave and project files all use these.
+const FLOOR_LISTS = ['rooms', 'stairs', 'roofs', 'furniture', 'walls'];
+const floorOut = (fl) => ({ v: [...fl.voxels], ...Object.fromEntries(FLOOR_LISTS.map((k) => [k, fl[k] || []])) });
+const floorIn = (d) => ({ voxels: new Map(d.v), ...Object.fromEntries(FLOOR_LISTS.map((k) => [k, d[k] || []])) });
 function snapshot() {
   return JSON.stringify({
-    f: S.floors.map((fl) => ({ v: [...fl.voxels], r: fl.rooms, s: fl.stairs || [], o: fl.roofs || [], u: fl.furniture || [] })),
+    f: S.floors.map(floorOut),
     at: S.floor, sp: S.openingSpecs, sh: S.openingShapes, site: S.site, nx: S.nx, nz: S.nz,
   });
 }
@@ -990,7 +977,8 @@ function pushHistory() {
 }
 function applySnapshot(snap) {
   const d = JSON.parse(snap);
-  S.floors = d.f.map((fl) => ({ voxels: new Map(fl.v), rooms: fl.r, stairs: fl.s || [], roofs: fl.o || [], furniture: fl.u || [] }));
+  S.floors = d.f.map(floorIn);
+  S.wallSel = null;
   if (d.nx) { S.nx = d.nx; S.nz = d.nz; }
   S.floor = Math.min(d.at, S.floors.length - 1);
   S.openingSpecs = d.sp || {};
@@ -1037,6 +1025,7 @@ function editable() {
 // ── Persistence (per-browser convenience only) ──────────────
 function save() {
   hub?.markDirty();
+  projects?.autosave();
   try {
     localStorage.setItem(STORE_KEY, JSON.stringify({
       ...projectData(),
@@ -1202,24 +1191,29 @@ function toModel(x, yw, z) {
   return { cell: [x, y, z], f };
 }
 
-function rebuild3d() {
-  for (const child of [...voxelGroup.children]) { child.dispose?.(); voxelGroup.remove(child); }
-  const buckets = Object.fromEntries(TYPES.map((t) => [t, []]));
+// Every block as it shows in 3D, per storey: [[x, world level, z, type]].
+// A slab with a floor above reads as floor; an open terrace stays roof.
+function storeyCells({ cut = S.cutLevel, roof = S.showRoof } = {}) {
   const N = S.storeys, L = storeyLevels();
-  for (let f = 0; f < N; f++) {
-    const below = f > 0 ? S.floors[f - 1].voxels : null;
-    for (const [k, t] of S.floors[f].voxels) {
+  return S.floors.map((fl, f) => {
+    const below = f > 0 ? S.floors[f - 1].voxels : null, out = [];
+    for (const [k, t] of fl.voxels) {
       const [x, y, z] = parse(k);
       if (f > 0 && y === 0 && below.has(key(x, S.ny + 1, z))) continue;
       const yw = y + f * L;
-      if (yw > S.cutLevel) continue;
-      let shown = t;
-      // a slab with a floor above it reads as floor; an open terrace stays roof
-      if (t === 'roof' && f < N - 1 && S.floors[f + 1].voxels.has(key(x, 0, z))) shown = 'floor';
-      if (t === 'roof' && f === N - 1 && !S.showRoof) continue;
-      buckets[shown].push([x, yw, z]);
+      if (yw > cut) continue;
+      const covered = f < N - 1 && S.floors[f + 1].voxels.has(key(x, 0, z));
+      if (t === 'roof' && !covered && f === N - 1 && !roof) continue;
+      out.push([x, yw, z, t === 'roof' && covered ? 'floor' : t]);
     }
-  }
+    return out;
+  });
+}
+
+function rebuild3d() {
+  for (const child of [...voxelGroup.children]) { child.dispose?.(); voxelGroup.remove(child); }
+  const buckets = Object.fromEntries(TYPES.map((t) => [t, []]));
+  for (const cells of storeyCells()) for (const [x, y, z, t] of cells) buckets[t].push([x, y, z]);
   const mtx = new THREE.Matrix4();
   for (const t of TYPES) {
     const cells = buckets[t];
@@ -1472,7 +1466,7 @@ function drawPlan(ctx, w, h, opts = {}) {
   // stairs on this floor, and the stairwell of the stairs coming up from below
   for (const st of S.floors[S.floor].stairs || []) drawStairsTyped(ctx, st, X, Y, s, fs, opts.print);
   if (S.floor > 0) for (const st of S.floors[S.floor - 1].stairs || []) {
-    if (!stairAt(st.x0, st.z0)) drawStairs(ctx, st, X, Y, s, fs, { ghost: true });
+    if (!stairAt(st.x0, st.z0)) drawStairVoid(ctx, st, X, Y, fs);
   }
   const furnGhost = !opts.print && S.tool2d === 'furniture' && !S.selectedFurn && S.hoverPt && !planDrag
     ? { id: '_ghost', kind: S.furnKind, x: snapFurn(S.hoverPt[0]), z: snapFurn(S.hoverPt[1]), rot: S.furnRot } : null;
@@ -1568,6 +1562,7 @@ function drawPlan(ctx, w, h, opts = {}) {
   }
 
   if (!opts.print && S.tool2d === 'select') drawSelection(ctx, X, Y, s, planDrag && S.tool2d === 'select' ? normRect(planDrag) : null);
+  if (!opts.print) drawWallEdit(ctx, X, Y, s);
   drawSectionMarker(ctx, X, Y, s, fs);
   drawDimensions(ctx, L, fs, opts.print || S.showDims !== false);
   drawNorthAndScale(ctx, w, h, L, fs, opts.scaleLabel);
@@ -1673,9 +1668,13 @@ function dimChains(cells) {
       }
       face.push(f); kind.push(k);
     }
-    const breaks = [a0];
+    let breaks = [a0];
     for (let i = 1; i < face.length; i++) if (face[i] !== face[i - 1] || kind[i] !== kind[i - 1]) breaks.push(a0 + i);
     breaks.push(a1 + 1);
+    // curved and diagonal walls step every block: keep only real offsets
+    // (both neighbouring segments at least 0.9 m) and opening edges
+    breaks = breaks.filter((p, j) => j === 0 || j === breaks.length - 1 || kind[p - a0] !== kind[p - a0 - 1]
+      || (p - breaks[j - 1] >= 3 && breaks[j + 1] - p >= 3));
     // where each break meets the building (the face nearest the dimension line)
     const meet = breaks.map((p) => {
       const near = [face[p - 1 - a0], face[p - a0]].filter((v) => v != null);
@@ -1857,6 +1856,21 @@ planCanvas.addEventListener('pointerdown', (e) => {
     else placeFurniture(...p);
     renderPlan(); return;
   }
+  if (S.tool2d === 'wall') {
+    planCanvas.setPointerCapture(e.pointerId);
+    wallDraw = { a: c, b: c }; wallDrawHud(); renderPlan(); return;
+  }
+  if (S.tool2d === 'select' && !e.shiftKey && !(S.selection && inRect(S.selection, ...c))) {
+    const onSel = S.wallSel && wallSelCells().some(([x, z]) => x === c[0] && z === c[1]);
+    const hit = onSel ? S.wallSel : wallHit(...c);
+    if (hit) {
+      if (!onSel) { S.wallSel = hit; S.selection = null; renderSelectPanel(); }
+      planCanvas.setPointerCapture(e.pointerId);
+      wallDrag = { start: planPointAt(e), value: null };
+      renderPlan(); return;
+    }
+    if (S.wallSel) { S.wallSel = null; renderSelectPanel(); }
+  }
   if (S.tool2d === 'select' && S.selection && inRect(S.selection, ...c)) {
     planCanvas.setPointerCapture(e.pointerId);
     moveDrag = { kind: 'sel', start: c, d: [0, 0] };
@@ -1887,6 +1901,11 @@ planCanvas.addEventListener('pointerdown', (e) => {
 let moveDrag = null;     // dragging furniture or the selection
 planCanvas.addEventListener('pointermove', (e) => {
   S.hoverPt = planPointAt(e);
+  if (wallDraw) {
+    wallDraw.b = snapWall(wallDraw.a, planCellAt(e, true), e.shiftKey);
+    wallDrawHud(); renderPlan(); return;
+  }
+  if (wallDrag) { if (S.hoverPt) wallDragUpdate(S.hoverPt); renderPlan(); return; }
   if (moveDrag) {
     if (moveDrag.kind === 'furn') {
       const it = (S.floors[S.floor].furniture || []).find((x) => x.id === moveDrag.id), p = S.hoverPt;
@@ -1903,10 +1922,9 @@ planCanvas.addEventListener('pointermove', (e) => {
     if (moveDrag.kind === 'sel' && (moveDrag.d[0] || moveDrag.d[1])) {
       const ctx = planCanvas.getContext('2d'), L2 = planLayout, r = S.selection;
       ctx.save(); ctx.strokeStyle = DRAW_ACCENT; ctx.setLineDash([4, 4]); ctx.lineWidth = 2;
-      const top = (document.querySelector('.drawbar')?.offsetHeight || 0) + 12;
       ctx.setTransform(Math.min(devicePixelRatio, 2), 0, 0, Math.min(devicePixelRatio, 2), 0, 0);
       ctx.strokeRect(L2.ox + (r.x0 + moveDrag.d[0]) * L2.s, L2.oy + (r.z0 + moveDrag.d[1]) * L2.s, (r.x1 - r.x0 + 1) * L2.s, (r.z1 - r.z0 + 1) * L2.s);
-      void top; ctx.restore();
+      ctx.restore();
     }
     return;
   }
@@ -1930,6 +1948,8 @@ planCanvas.addEventListener('pointermove', (e) => {
   renderPlan();
 });
 planCanvas.addEventListener('pointerup', () => {
+  if (wallDraw) { commitWallDraw(); renderSelectPanel(); renderPlan(); return; }
+  if (wallDrag) { finishWallDrag(); renderPlan(); return; }
   if (moveDrag) {
     const md = moveDrag; moveDrag = null;
     if (md.kind === 'furn') { if (md.pushed) onModelChanged({ skip3dFit: true }); renderFurniturePanel(); }
@@ -2168,7 +2188,6 @@ function detectRoomType(name) {
   return 'other';
 }
 const roomTypeOf = (r) => r.type || detectRoomType(r.name);
-const roomFinishOf = (r) => ({ ...(FINISHES?.room_types[roomTypeOf(r)]?.finish || {}), ...(r.finish || {}) });
 
 function renderRoomFinish() {
   const r = S.rooms.find((x) => x.id === S.selectedRoom);
@@ -2538,9 +2557,15 @@ function onOpeningSizeChange() {
   }
   renderOpeningPanel();
 }
+const TOOL_GROUP = { wall: 'draw', room: 'draw', shape: 'draw', erase: 'draw', door: 'open', window: 'open', stairs: 'build', roof: 'build', slab: 'build', cut: 'build' };
+const TOOL_LAST = { draw: 'wall', open: 'door', build: 'stairs' };
 function setTool2d(t) {
   S.tool2d = t;
-  $('tool2d').querySelectorAll('button').forEach((x) => x.classList.toggle('active', x.dataset.tool === t));
+  const g = TOOL_GROUP[t];
+  if (g) TOOL_LAST[g] = t;
+  document.querySelectorAll('#tool2d [data-tool], .dock-sub [data-tool]').forEach((x) => x.classList.toggle('active', x.dataset.tool === t));
+  document.querySelectorAll('#tool2d [data-group]').forEach((x) => x.classList.toggle('active', x.dataset.group === g));
+  document.querySelectorAll('.dock-sub').forEach((x) => x.classList.toggle('show', x.dataset.sub === g));
   $('tool2dHint').textContent = TOOL2D_HINTS[t];
   if (S.selectedOpening && S.selectedOpening.type !== t) S.selectedOpening = null;
   renderOpeningPanel();
@@ -3012,6 +3037,84 @@ function exportDxf() {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 
+// ── Projects page: card preview and figures ────────────────
+function projectThumb() {
+  const c = renderer.domElement;
+  if (S.view !== '3d' || !c.width || !c.height) return null;
+  renderer.render(scene, camera);                     // read back in the same task as the draw
+  const t = document.createElement('canvas'); t.width = 360; t.height = 225;
+  const k = Math.max(t.width / c.width, t.height / c.height);
+  t.getContext('2d').drawImage(c, (t.width - c.width * k) / 2, (t.height - c.height * k) / 2, c.width * k, c.height * k);
+  return t.toDataURL('image/jpeg', 0.72);
+}
+function projectStats() {
+  let cells = 0;
+  for (const fl of S.floors) for (const k of fl.voxels.keys()) if (k.split(',')[1] === '0') cells++;
+  return { area: cells * CELL_AREA, floors: S.storeys, total: S.estimate ? `₹${inr0.format(S.estimate.summary.total)}` : '' };
+}
+
+// ── 3D model export (GLB / OBJ / STL) ──────────────────────
+// Furniture stays out: the base model goes to Blender, SketchUp, Revit or a
+// slicer, where interiors are added or the shell is printed.
+function modelState() {
+  const fmt = document.querySelector('input[name="mdlFmt"]:checked')?.value || 'glb';
+  return { format: fmt, print: fmt === 'stl', scale: Number($('mdlScale').value), holes: $('mdlHoles').checked,
+    spread: fmt === 'stl' && S.storeys > 1 && $('mdlSpread').checked, roof: $('mdlRoof').checked };
+}
+function buildExport(o) {
+  const L = storeyLevels(), keep = [S.cutLevel, S.showRoof];
+  S.cutLevel = totalLevels(); S.showRoof = o.roof;       // every storey, whatever the view hides
+  rebuildStairs3d(); rebuildRoofs3d();
+  let storeys;
+  if (o.spread) {
+    // printed floor by floor: each storey keeps its own floor slab and is open on top
+    storeys = S.floors.map((fl, f) => ({ name: FLOOR_NAMES[f], base: f * L, cells: [...fl.voxels].flatMap(([k, t]) => {
+      const [x, y, z] = parse(k);
+      const covered = f < S.storeys - 1 && S.floors[f + 1].voxels.has(key(x, 0, z));
+      return y > S.ny && (covered || !o.roof) ? [] : [[x, y + f * L, z, t]];
+    }) }));
+  } else {
+    storeys = storeyCells({ cut: totalLevels(), roof: o.roof }).map((cells, f) => ({ name: S.storeys > 1 ? FLOOR_NAMES[f] : 'House', base: f * L, cells }));
+    if (o.print) storeys = [{ name: 'House', base: 0, cells: storeys.flatMap((st) => st.cells) }];
+  }
+  const model = buildModel(storeys, [stairGroup, roofGroup], {
+    ...o, name: projectName(), centre: [S.nx / 2, S.nz / 2], spreadGap: S.nx + 6,
+    unit: o.print ? (VOXEL_M * 1000) / o.scale : VOXEL_M,   // print: millimetres on the bed; else metres
+  });
+  [S.cutLevel, S.showRoof] = keep;
+  rebuildStairs3d(); rebuildRoofs3d();
+  return model;
+}
+function updateModelDialog() {
+  const o = modelState();
+  $('mdlPrint').hidden = !o.print;
+  $('mdlSpreadWrap').hidden = S.storeys < 2;
+  const { size, tris } = modelStats(buildExport(o));
+  const u = o.print ? 'mm' : 'm', f = (v) => (o.print ? Math.round(v) : v.toFixed(1));
+  $('mdlInfo').textContent = `${f(size.x)} × ${f(size.z)} × ${f(size.y)} ${u} (L × W × H), ${tris.toLocaleString()} triangles.`
+    + (o.print ? (Math.max(size.x, size.z) > 250 ? ' Bigger than most print beds (about 250 mm): pick a smaller scale.' : ' Thin walls at small scales: check your printer can do them.')
+      : ' In metres, Y up. Furniture is left out so you can furnish it in your own tool.');
+  return o;
+}
+function openModelDialog() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('architech.model') || 'null');
+    if (saved) {
+      const r = document.querySelector(`input[name="mdlFmt"][value="${saved.format}"]`); if (r) r.checked = true;
+      $('mdlScale').value = saved.scale; $('mdlHoles').checked = saved.holes; $('mdlRoof').checked = saved.roof;
+    }
+  } catch { /* defaults */ }
+  updateModelDialog();
+  $('modelDialog').showModal();
+}
+async function runModelExport() {
+  const o = updateModelDialog();
+  try { localStorage.setItem('architech.model', JSON.stringify(o)); } catch { /* not remembered */ }
+  $('modelDialog').close();
+  await exportModel(o.format, buildExport(o), o.print ? `${slug()}-print-1to${o.scale}` : slug());
+  setHud(`3D model exported as ${o.format.toUpperCase()}.`);
+}
+
 // The drawings PDF dialog: paper size and scale, with a live check that the plan fits.
 function pdfDialogState() {
   return { paper: $('pdfPaper').value, scale: $('pdfScale').value === 'fit' ? null : Number($('pdfScale').value) };
@@ -3262,7 +3365,7 @@ function projectData() {
   return {
     app: 'ArchiTech', version: 1, name: projectName(),
     nx: S.nx, nz: S.nz, ny: S.ny,
-    floors: S.floors.map((fl) => ({ v: [...fl.voxels], rooms: fl.rooms, stairs: fl.stairs || [], roofs: fl.roofs || [], furniture: fl.furniture || [] })),
+    floors: S.floors.map(floorOut),
     openingSpecs: S.openingSpecs, openingShapes: S.openingShapes, site: S.site, edge: S.edge,
     state: $('stateSelect').value, budget: $('budget').value, rates: S.rates,
     storeys: S.storeys, internalWall: S.internalWall, openingSize: S.openingSize,
@@ -3276,9 +3379,13 @@ function saveProjectFile() {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
-function applyProject(d) {
+function checkProject(d) {
   const perFloor = Array.isArray(d?.floors) && d.floors.length;
   if (!d || !(perFloor || Array.isArray(d.v)) || !(d.nx > 0 && d.nz > 0 && d.ny > 0)) throw new Error('Not a Vayastu project file.');
+  return perFloor;
+}
+function applyProject(d) {
+  const perFloor = checkProject(d);
   const ok = new Set(TYPES);
   S.nx = clamp(d.nx | 0, 4, MAX_XZ); S.nz = clamp(d.nz | 0, 4, MAX_XZ); S.ny = clamp(d.ny | 0, 3, MAX_Y);
   const cleanVoxels = (v) => new Map((Array.isArray(v) ? v : []).filter(([k, ty]) => typeof k === 'string' && ok.has(ty) && inBounds(...parse(k))));
@@ -3291,7 +3398,13 @@ function applyProject(d) {
       .map((it) => ({ id: it.id || uid(), kind: it.kind, x: it.x, z: it.z, rot: [0, 90, 180, 270].includes(it.rot) ? it.rot : 0 }));
     const cleanRoofs = (rs) => (Array.isArray(rs) ? rs : []).filter((rf) => rf && rf.shape && typeof rf.form === 'string' && typeof rf.rise === 'number')
       .map((rf) => ({ id: rf.id || uid(), form: rf.form, shape: rf.shape, rise: rf.rise, cover: rf.cover || 'rcc', axis: rf.axis || 'x', cut: Array.isArray(rf.cut) ? rf.cut : [] }));
-    S.floors = d.floors.slice(0, 4).map((fl) => ({ voxels: cleanVoxels(fl.v), rooms: cleanRooms(fl.rooms), stairs: cleanStairs(fl.stairs), roofs: cleanRoofs(fl.roofs), furniture: cleanFurn(fl.furniture) }));
+    const isCell = (p) => Array.isArray(p) && p.length === 2 && p.every(Number.isInteger);
+    const cleanCol = (c) => Array.isArray(c) && c.length <= MAX_Y + 2 && c.every((t) => t === null || ok.has(t));
+    const cleanWalls = (ws) => (Array.isArray(ws) ? ws : []).filter((w) => w && isCell(w.a) && isCell(w.b) && Number.isFinite(w.bulge))
+      .map((w) => ({ id: w.id || uid(), a: w.a, b: w.b, bulge: w.bulge, fill: [1, -1].includes(w.fill) ? w.fill : 0, run: !!w.run,
+        base: Object.fromEntries(Object.entries(w.base && typeof w.base === 'object' ? w.base : {}).filter(([k, c]) => /^-?\d+,-?\d+$/.test(k) && cleanCol(c))),
+        cells: arcCells(w.a, w.b, w.bulge) }));
+    S.floors = d.floors.slice(0, 4).map((fl) => ({ voxels: cleanVoxels(fl.v), rooms: cleanRooms(fl.rooms), stairs: cleanStairs(fl.stairs), roofs: cleanRoofs(fl.roofs), furniture: cleanFurn(fl.furniture), walls: cleanWalls(fl.walls) }));
   } else {
     // Older files: one typical floor repeated `storeys` times.
     const base = { voxels: cleanVoxels(d.v), rooms: cleanRooms(d.rooms), stairs: [] };
@@ -3328,6 +3441,7 @@ function applyProject(d) {
   S.future = [];
   S.selection = null;
   S.selectedFurn = null;
+  S.wallSel = null;
   syncControls();
   renderRates();
   renderOpeningPanel();
@@ -3611,11 +3725,13 @@ function setView(v) {
   $('view3d').hidden = v !== '3d';
   $('view2d').hidden = v !== '2d';
   $('viewHub').hidden = v !== 'hub';
-  $('fitBtn').hidden = v === 'hub';
+  $('viewProjects').hidden = v !== 'projects';
+  $('fitBtn').hidden = v === 'hub' || v === 'projects';
   ghost.visible = false;
   setHud('');
   if (v === '3d') resize3d();
   else if (v === '2d') renderPlan();
+  else if (v === 'projects') { projects.autosave(); projects.render(); }
   else hub?.render();
 }
 // Left-panel sections follow the view, and some only show for one plan tool.
@@ -3647,14 +3763,14 @@ function drawPin(ctx, x, y, label, open, selected) {
 
 const TOOL2D_HINTS = {
   room: 'Drag a rectangle to mark a room, then name it in the list. Click a room to select it.',
-  wall: 'Click or drag to build full-height walls.',
+  wall: 'Drag to draw a straight wall at any angle (Shift snaps to 45°); click for a single column. Then Select (V) it to move or bend it.',
   door: 'Click a wall to add a door, or click a door to change its size.',
   window: 'Click a wall to add a window, or click a window to change its size.',
   erase: 'Click or drag to remove walls, doors and windows.',
   cut: 'Drag a rectangle to remove everything in it on this floor — floor, walls and roof — e.g. for a terrace or setback. Then draw new walls.',
   slab: 'Drag a rectangle to add floor and roof slab on this floor — e.g. a balcony or an extension. Then add walls or a railing.',
   stairs: 'Drag a rectangle for a staircase (pick dog-legged, straight, L-shaped or spiral). Click a staircase to change or remove it.',
-  select: 'Drag a rectangle to select part of the plan, then move (arrow keys or drag), copy, mirror or rotate it.',
+  select: 'Click a wall to push, pull or bend it (or change a round room’s radius). Drag on the floor to select an area to move, copy, mirror or rotate.',
   furniture: 'Pick an item, then click to place it. Drag to move, R to rotate, Delete to remove.',
   shape: 'Round, oval, polygonal and bay shapes: set the size, then click to place the centre.',
   roof: 'Domes, cones, spires and pitched roofs on this floor. Click a roof to edit it.',
@@ -3692,8 +3808,19 @@ function initUI() {
     onPick(b.dataset.tool);
   });
   seg('tool3d', (t) => { S.tool3d = t; });
-  seg('tool2d', (t) => setTool2d(t));
+  // plan tools: six slots; Draw, Openings and Build open a row of their tools above
+  $('tool2d').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    setTool2d(b.dataset.group ? TOOL_LAST[b.dataset.group] : b.dataset.tool);
+  });
+  document.querySelectorAll('.dock-sub').forEach((row) => row.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-tool]'); if (b) setTool2d(b.dataset.tool);
+  }));
+  // a picked menu item closes its menu
+  document.querySelectorAll('details.menu').forEach((d) => d.addEventListener('click', (e) => { if (e.target.closest('.menu-list button')) d.open = false; }));
+  document.addEventListener('pointerdown', (e) => document.querySelectorAll('details.menu[open]').forEach((d) => { if (!d.contains(e.target)) d.open = false; }));
   $('tool2dHint').textContent = TOOL2D_HINTS[S.tool2d];
+  setTool2d(S.tool2d);
   for (const id of ['opW', 'opH', 'opSill']) $(id).addEventListener('change', onOpeningSizeChange);
   $('opType').addEventListener('change', onOpeningTypeChange);
   $('opRemove').addEventListener('click', () => {
@@ -3752,6 +3879,11 @@ function initUI() {
   });
   $('cutLevel').addEventListener('input', (e) => { S.cutLevel = +e.target.value; syncControls(); rebuild3d(); });
 
+  // house shape picker
+  $('footPick').innerHTML = Object.entries(FOOTPRINTS).map(([k, l]) => `<button type="button" role="radio" data-foot="${k}" title="${l}" aria-label="${l}"><svg viewBox="0 0 24 24">${FOOT_ICONS[k]}</svg></button>`).join('');
+  $('footPick').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setFoot(b.dataset.foot); });
+  setFoot('rect');
+
   $('generateBtn').addEventListener('click', () => {
     if (!editable()) return;
     const L = parseFloat($('dimL').value), W = parseFloat($('dimW').value), H = parseFloat($('dimH').value);
@@ -3779,6 +3911,9 @@ function initUI() {
     onModelChanged({ skip3dFit: true });
     renderSitePanel();
   });
+  $('modelBtn').addEventListener('click', openModelDialog);
+  $('modelDialog').addEventListener('change', updateModelDialog);
+  $('mdlGo').addEventListener('click', (e) => { e.preventDefault(); runModelExport(); });
   $('pdfPaper').addEventListener('change', updatePdfDialog);
   $('pdfScale').addEventListener('change', updatePdfDialog);
   $('pdfGo').addEventListener('click', (e) => {
@@ -3816,7 +3951,8 @@ function initUI() {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !typing) { e.preventDefault(); undo(); return; }
     if (typing || e.metaKey || e.ctrlKey) return;
     if (e.key === 'Escape') {
-      planDrag = null; S.selectedRoom = null; S.selectedOpening = null; S.selectedStair = null; S.selection = null; S.selectedFurn = null;
+      planDrag = null; wallDraw = null; wallDrag = null; S.wallSel = null;
+      S.selectedRoom = null; S.selectedOpening = null; S.selectedStair = null; S.selection = null; S.selectedFurn = null;
       renderRooms(); renderOpeningPanel(); renderStairPanel(); renderSelectPanel(); renderFurniturePanel(); renderPlan(); setHud('');
       return;
     }
@@ -3826,6 +3962,13 @@ function initUI() {
     const k = e.key.toLowerCase();
     const keys3d = { a: 'add', r: 'remove', p: 'paint' };
     const keys2d = { m: 'room', w: 'wall', d: 'door', n: 'window', e: 'erase', x: 'cut', b: 'slab', s: 'stairs', o: 'shape', f: 'roof', c: 'comment', v: 'select', u: 'furniture' };
+    if (S.view === '2d' && S.tool2d === 'select' && S.wallSel?.kind === 'run' && e.key.startsWith('Arrow')) {
+      e.preventDefault();
+      const n = e.shiftKey ? 5 : 1, ax = S.wallSel.axis;
+      const k = { ArrowLeft: ax === 'z' ? -n : 0, ArrowRight: ax === 'z' ? n : 0, ArrowUp: ax === 'x' ? -n : 0, ArrowDown: ax === 'x' ? n : 0 }[e.key];
+      if (k) { S.wallSel = pushRun(S.wallSel, k); renderSelectPanel(); }
+      return;
+    }
     if (S.view === '2d' && S.tool2d === 'select' && S.selection && e.key.startsWith('Arrow')) {
       e.preventDefault();
       const n = e.shiftKey ? 5 : 1, dir = { ArrowLeft: [-n, 0], ArrowRight: [n, 0], ArrowUp: [0, -n], ArrowDown: [0, n] }[e.key];
@@ -3839,6 +3982,7 @@ function initUI() {
     }
     if ((e.key === 'Delete' || e.key === 'Backspace') && S.view === '2d') {
       if (S.tool2d === 'furniture' && S.selectedFurn) { removeFurniture(S.selectedFurn); return; }
+      if (S.tool2d === 'select' && S.wallSel) { deleteWallSel(); return; }
       if (S.tool2d === 'select' && S.selection) { deleteSelection(); return; }
     }
     if (S.view === '3d' && keys3d[k]) document.querySelector(`#tool3d [data-tool="${keys3d[k]}"]`)?.click();
@@ -3945,6 +4089,7 @@ function transformSelection(kind, { dx = 0, dz = 0, copy = false } = {}) {
     if (+ff === f && inRect(r, x, z)) shapes.push([x, z, sh]);
   }
   const { rooms, stairs, furniture } = selectionContents(r);
+  dropWallObjects(r);
   if (!copy) {
     for (const [x, y, z] of src) v.delete(key(x, y, z));
     for (const [x, z] of specs) delete S.openingSpecs[`${f}|${x},${z}`];
@@ -3992,6 +4137,11 @@ function transformSelection(kind, { dx = 0, dz = 0, copy = false } = {}) {
   onModelChanged({ skip3dFit: true });
   renderSelectPanel();
 }
+// Moving or deleting an area turns the wall objects in it into plain walls.
+function dropWallObjects(r) {
+  const fl = S.floors[S.floor];
+  fl.walls = (fl.walls || []).filter((w) => !(w.cells || []).some(([x, z]) => inRect(r, x, z)));
+}
 function deleteSelection() {
   const r = S.selection;
   if (!r || !editable()) return;
@@ -4000,6 +4150,7 @@ function deleteSelection() {
   for (const k of [...S.voxels.keys()]) { const [x, y, z] = parse(k); if (y >= 1 && y <= S.ny && inRect(r, x, z)) S.voxels.delete(k); }
   for (const k of Object.keys(S.openingSpecs)) { const [ff, xz] = k.split('|'); const [x, z] = xz.split(',').map(Number); if (+ff === f && inRect(r, x, z)) delete S.openingSpecs[k]; }
   const { rooms, stairs, furniture } = selectionContents(r);
+  dropWallObjects(r);
   fl.rooms = fl.rooms.filter((x) => !rooms.includes(x));
   for (const st of stairs) stairwell(st, f, false);
   fl.stairs = (fl.stairs || []).filter((x) => !stairs.includes(x));
@@ -4011,9 +4162,12 @@ function renderSelectPanel() {
   const box = $('selectPanel');
   box.hidden = S.tool2d !== 'select';
   if (box.hidden) return;
+  checkWallSel();
+  if (S.wallSel) { renderWallPanel(box); return; }
   const r = S.selection;
   if (!r) {
-    box.innerHTML = `<p class="note">Drag a rectangle around part of the plan to select it. Then move it (arrow keys or drag it), copy it, mirror or rotate it.
+    box.innerHTML = `<p class="note"><b>Click a wall</b> to push, pull or bend it, or to change a round room's radius.</p>
+      <p class="note"><b>Drag on the floor</b> (or Shift+drag) to select an area, then move it (arrow keys or drag), copy, mirror or rotate it.
       Walls, doors, windows, rooms, stairs and furniture inside move together; floor and roof slabs stay.</p>`;
     return;
   }
@@ -4159,7 +4313,7 @@ function drawStairsTyped(ctx, st, X, Y, s, fs, print) {
   if (st.id === S.selectedStair && !print) { ctx.strokeStyle = DRAW_ACCENT; ctx.lineWidth = 2.5; ctx.strokeRect(x0 - 2, y0 - 2, x1 - x0 + 4, y1 - y0 + 4); }
   ctx.restore();
 }
-// 3D steps for the new stair types (dog-legged stays in rebuildStairs3d)
+// 3D steps for every stair type
 function stairs3dTyped(st, f, add) {
   const dr = stairDrawing(st), L = storeyLevels(), base = f * L + 1, n = dr.risers, rise = L / n;
   const ox = -S.nx / 2, oz = -S.nz / 2;
@@ -4171,7 +4325,17 @@ function stairs3dTyped(st, f, add) {
     add(mesh);
   };
   const x0 = st.x0, z0 = st.z0, x1 = st.x1 + 1, z1 = st.z1 + 1, w = x1 - x0, d = z1 - z0;
-  if (dr.type === 'straight') {
+  if (dr.type === 'dogleg') {
+    // two flights side by side, half landing at the far end
+    const g = stairGeom(st), tread = g.run / g.perFlight, half = g.short / 2, r2 = L / (2 * g.perFlight);
+    const flat = (a0, a1, b0, b1, h) => (g.alongX            // a: along the run, b: across
+      ? box(x0 + (a0 + a1) / 2, z0 + (b0 + b1) / 2, (a1 - a0) * 0.98, (b1 - b0) * 0.98, h)
+      : box(x0 + (b0 + b1) / 2, z1 - (a0 + a1) / 2, (b1 - b0) * 0.98, (a1 - a0) * 0.98, h));
+    const near = g.alongX ? [half, g.short] : [0, half], far = g.alongX ? [0, half] : [half, g.short];
+    for (let i = 0; i < g.perFlight; i++) flat(i * tread, (i + 1) * tread, ...near, (i + 1) * r2);
+    flat(g.run, g.long, 0, g.short, g.perFlight * r2);
+    for (let j = 0; j < g.perFlight; j++) flat(g.run - (j + 1) * tread, g.run - j * tread, ...far, (g.perFlight + j + 1) * r2);
+  } else if (dr.type === 'straight') {
     const alongX = w >= d, len = alongX ? w : d, t = len / n;
     for (let i = 0; i < n; i++) {
       if (alongX) box(x0 + (i + 0.5) * t, (z0 + z1) / 2, t * 0.98, d * 0.98, (i + 1) * rise);
@@ -4543,7 +4707,459 @@ function rebuildFurniture3d() {
 }
 scene.add(furnGroup);
 
+// ============================================================
+// WALL EDITING
+//   • Wall tool: straight walls at any angle (Shift snaps to 45°)
+//   • Select a wall: push / pull it, bend it into an arc, or set
+//     the radius of a round room
+// Drawn and bent walls are kept as wall objects {id, a, b, bulge, fill, base}:
+// `base` remembers each column's contents before the wall touched it, so
+// a wall can be re-bent, moved or deleted without leaving traces.
+// ============================================================
+S.wallSel = null;        // {kind:'run', axis, line, a, b} | {kind:'wall', id} | {kind:'ring', id}
+S.wallMode = 'push';     // dragging a straight wall: 'push' (in / out) or 'bend' (arc)
+let wallDraw = null;     // Wall tool: {a, b} while dragging out a new wall
+let wallDrag = null;     // dragging the selected wall: {start, value}
+const ck = (x, z) => x + ',' + z;
+const wallsOf = (f = S.floor) => (S.floors[f].walls ||= []);
+
+// 4-connected line of cells, so diagonal walls are closed.
+function lineCells([x0, z0], [x1, z1]) {
+  const out = [[x0, z0]], dx = Math.abs(x1 - x0), dz = Math.abs(z1 - z0), sx = Math.sign(x1 - x0), sz = Math.sign(z1 - z0);
+  let x = x0, z = z0, ix = 0, iz = 0;
+  while (ix < dx || iz < dz) {
+    if ((0.5 + ix) / dx < (0.5 + iz) / dz) { x += sx; ix++; } else { z += sz; iz++; }
+    out.push([x, z]);
+  }
+  return out;
+}
+// Arc through the centres of cells a and b, bulging `h` blocks along the
+// chord's left normal. Returns null for a straight wall.
+function arcOf(a, b, h) {
+  const A = [a[0] + 0.5, a[1] + 0.5], B = [b[0] + 0.5, b[1] + 0.5];
+  const c = Math.hypot(B[0] - A[0], B[1] - A[1]);
+  if (Math.abs(h) < 0.25 || c < 1) return null;
+  const u = [(B[0] - A[0]) / c, (B[1] - A[1]) / c], n = [-u[1], u[0]];
+  const M = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2], P = [M[0] + n[0] * h, M[1] + n[1] * h];
+  const R = (c * c / 4 + h * h) / (2 * Math.abs(h)), sg = Math.sign(h);
+  const O = [P[0] - n[0] * sg * R, P[1] - n[1] * sg * R];
+  const sweep = 2 * Math.atan2(c / 2, R - Math.abs(h));
+  const dir = Math.sign((A[0] - O[0]) * (P[1] - O[1]) - (A[1] - O[1]) * (P[0] - O[0])) || 1;
+  const a0 = Math.atan2(A[1] - O[1], A[0] - O[0]);
+  return { A, B, M, n, u, O, R, h, sweep, dir, a0, c };
+}
+function arcCells(a, b, h) {
+  const g = arcOf(a, b, h);
+  if (!g) return lineCells(a, b);
+  const steps = Math.ceil(g.R * g.sweep * 4), out = [], seen = new Set();
+  const off = (x, z) => Math.abs(Math.hypot(x + 0.5 - g.O[0], z + 0.5 - g.O[1]) - g.R);
+  const push = (x, z) => { if (!seen.has(ck(x, z))) { seen.add(ck(x, z)); out.push([x, z]); } };
+  let prev = null;
+  for (let i = 0; i <= steps; i++) {
+    const t = g.a0 + g.dir * g.sweep * (i / steps);
+    const cell = i === 0 ? a : i === steps ? b : [Math.floor(g.O[0] + Math.cos(t) * g.R), Math.floor(g.O[1] + Math.sin(t) * g.R)];
+    if (prev && cell[0] !== prev[0] && cell[1] !== prev[1]) {     // diagonal step: close the corner
+      const p = [cell[0], prev[1]], q = [prev[0], cell[1]];
+      push(...(off(...p) <= off(...q) ? p : q));
+    }
+    push(...cell);
+    prev = cell;
+  }
+  return out;
+}
+// Cells between the chord and the arc (the area a bend adds or removes).
+function segmentCells(g) {
+  if (!g) return [];
+  const out = [], sg = Math.sign(g.h), r = Math.ceil(g.R) + 1;
+  const [x0, x1] = [Math.floor(Math.min(g.A[0], g.B[0], g.O[0] - r)), Math.ceil(Math.max(g.A[0], g.B[0], g.O[0] + r))];
+  const [z0, z1] = [Math.floor(Math.min(g.A[1], g.B[1], g.O[1] - r)), Math.ceil(Math.max(g.A[1], g.B[1], g.O[1] + r))];
+  for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) {
+    const qx = x + 0.5, qz = z + 0.5;
+    if (Math.hypot(qx - g.O[0], qz - g.O[1]) < g.R && ((qx - g.A[0]) * g.n[0] + (qz - g.A[1]) * g.n[1]) * sg > -0.01) out.push([x, z]);
+  }
+  return out;
+}
+
+// ── copy-on-write columns ──
+const colOf = (x, z) => Array.from({ length: S.ny + 2 }, (_, y) => S.voxels.get(key(x, y, z)) || null);
+function setCol(x, z, col) { col.forEach((t, y) => (t ? S.voxels.set(key(x, y, z), t) : S.voxels.delete(key(x, y, z)))); }
+function touch(w, x, z) { if (!(ck(x, z) in w.base)) w.base[ck(x, z)] = colOf(x, z); }
+function restoreBase(w) { for (const [k, col] of Object.entries(w.base)) setCol(...k.split(',').map(Number), col); }
+const hasSlab = (x, z) => S.voxels.has(key(x, 0, z));
+function slab(x, z) {
+  if (!hasSlab(x, z)) S.voxels.set(key(x, 0, z), 'floor');
+  if (!S.voxels.has(key(x, S.ny + 1, z))) S.voxels.set(key(x, S.ny + 1, z), 'roof');
+}
+const clearWalls = (x, z) => { for (let y = 1; y <= S.ny; y++) S.voxels.delete(key(x, y, z)); };
+const clearCol = (x, z) => { for (let y = 0; y <= S.ny + 1; y++) S.voxels.delete(key(x, y, z)); };
+
+// Puts a wall object on the plan: back to what was there, then the new
+// straight or curved wall. fill = which side of the chord is indoors
+// (+1 / -1 along the left normal, 0 = free-standing): bending outwards adds
+// floor and roof, bending inwards gives that area back to the outside.
+function applyWall(w) {
+  restoreBase(w);
+  const g = arcOf(w.a, w.b, w.bulge), cells = arcCells(w.a, w.b, w.bulge), on = new Set(cells.map((c) => ck(...c)));
+  if (w.fill) for (const [x, z] of lineCells(w.a, w.b)) if (!on.has(ck(x, z))) { touch(w, x, z); clearWalls(x, z); }
+  if (g && w.fill) {
+    const outward = Math.sign(g.h) !== w.fill;
+    for (const [x, z] of segmentCells(g)) {
+      if (on.has(ck(x, z)) || x < 0 || z < 0 || x >= S.nx || z >= S.nz) continue;
+      touch(w, x, z);
+      if (outward) slab(x, z); else clearCol(x, z);
+    }
+  }
+  for (const [x, z] of cells) {
+    if (x < 0 || z < 0 || x >= S.nx || z >= S.nz) continue;
+    touch(w, x, z);
+    if (w.fill) slab(x, z);
+    if (!isWallish(x, z) || !w.fill) stampColumn(x, z);
+  }
+  w.cells = cells;
+}
+function wallInfo(w) {
+  const g = arcOf(w.a, w.b, w.bulge), c = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]) + 1;
+  return g ? { len: g.R * g.sweep + 1, R: g.R, curved: true } : { len: c, curved: false };
+}
+
+// Grows the site just enough for these cells (no margin); returns the shift, or null if too big.
+function growFor(cells) {
+  let x0 = 0, z0 = 0, x1 = S.nx - 1, z1 = S.nz - 1;
+  for (const [x, z] of cells) { x0 = Math.min(x0, x); z0 = Math.min(z0, z); x1 = Math.max(x1, x); z1 = Math.max(z1, z); }
+  if (x1 - x0 + 1 > MAX_XZ || z1 - z0 + 1 > MAX_XZ) { setHud(`That goes past the largest site (${m(MAX_XZ)} m).`); return null; }
+  shiftModel(-x0, -z0);
+  S.nx = x1 - x0 + 1; S.nz = z1 - z0 + 1;
+  return [-x0, -z0];
+}
+const bendArea = (a, b, h) => [...arcCells(a, b, h), ...segmentCells(arcOf(a, b, h))];
+
+// ── Wall tool: drag a straight wall ──
+function snapWall(a, b, snap45) {
+  if (!snap45) return b;
+  const dx = b[0] - a[0], dz = b[1] - a[1], len = Math.hypot(dx, dz), ang = Math.round(Math.atan2(dz, dx) / (Math.PI / 4)) * (Math.PI / 4);
+  const diag = Math.abs(Math.cos(ang) * Math.sin(ang)) > 0.4, l = diag ? Math.round(len / Math.SQRT2) * Math.SQRT2 : Math.round(len);
+  return [a[0] + Math.round(Math.cos(ang) * l), a[1] + Math.round(Math.sin(ang) * l)];
+}
+function wallDrawHud() {
+  const { a, b } = wallDraw, dx = b[0] - a[0], dz = b[1] - a[1];
+  const ang = Math.round((Math.atan2(-dz, dx) * 180) / Math.PI);
+  setHud(`Wall ${((Math.hypot(dx, dz) + 1) * VOXEL_M).toFixed(2)} m${dx || dz ? ` at ${(ang + 360) % 360}°` : ''} · Shift snaps to 45°`);
+}
+function commitWallDraw() {
+  const { a, b } = wallDraw; wallDraw = null;
+  pushHistory();
+  if (a[0] === b[0] && a[1] === b[1]) { stampColumn(...a); onModelChanged({ skip3dFit: true }); return; }
+  const w = { id: uid(), a, b, bulge: 0, fill: 0, base: {} };
+  applyWall(w);
+  wallsOf().push(w);
+  S.wallSel = { kind: 'wall', id: w.id };
+  onModelChanged({ skip3dFit: true });
+  setHud('Wall added. Use Select (V) to move, bend or delete it.');
+}
+
+// ── what a click on a wall picks ──
+function wallHit(x, z) {
+  if (!isWallish(x, z)) return null;
+  const w = wallsOf().find((it) => it.cells?.some(([a, b]) => a === x && b === z));
+  if (w) return { kind: 'wall', id: w.id };
+  const rm = S.rooms.find((r) => r.shape && !['rect', 'semicircle'].includes(r.shape.kind) && ringCells(r).some(([a, b]) => a === x && b === z));
+  if (rm) return { kind: 'ring', id: rm.id };
+  const span = (dx, dz) => {
+    let lo = 0, hi = 0;
+    while (isWallish(x - dx * (lo + 1), z - dz * (lo + 1))) lo++;
+    while (isWallish(x + dx * (hi + 1), z + dz * (hi + 1))) hi++;
+    return [lo, hi];
+  };
+  const [lx, hx] = span(1, 0), [lz, hz] = span(0, 1);
+  return lx + hx >= lz + hz
+    ? { kind: 'run', axis: 'x', line: z, a: x - lx, b: x + hx }
+    : { kind: 'run', axis: 'z', line: x, a: z - lz, b: z + hz };
+}
+const runCells = (r) => Array.from({ length: r.b - r.a + 1 }, (_, i) => (r.axis === 'x' ? [r.a + i, r.line] : [r.line, r.a + i]));
+const runNormal = (r) => (r.axis === 'x' ? [0, 1] : [1, 0]);
+const ringThick = (rm) => rm.thick || 1;
+const ringCells = (rm) => {
+  const inner = new Set(shapeCells(rm.shape).map((c) => ck(...c)));
+  return shapeCells(shapeOffset(rm.shape, ringThick(rm))).filter((c) => !inner.has(ck(...c)));
+};
+const selWall = () => (S.wallSel?.kind === 'wall' ? wallsOf().find((w) => w.id === S.wallSel.id) : null);
+const selRing = () => (S.wallSel?.kind === 'ring' ? S.rooms.find((r) => r.id === S.wallSel.id) : null);
+function wallSelCells(sel = S.wallSel) {
+  if (!sel) return [];
+  if (sel.kind === 'run') return runCells(sel);
+  if (sel.kind === 'wall') return selWall()?.cells || [];
+  const rm = selRing(); return rm ? ringCells(rm) : [];
+}
+
+// ── push / pull a straight wall run by k blocks along its normal ──
+// Walls meeting it are stretched or trimmed to follow; on an outside wall
+// the floor and roof grow or shrink with it. Doors and windows move with it.
+function pushRun(run, k) {
+  if (!k || !editable()) return run;
+  const nrm = runNormal(run), sg = Math.sign(k);
+  let cells = runCells(run);
+  // stop before hitting a parallel wall (more than half the run blocked)
+  for (let j = 1; j <= Math.abs(k); j++) {
+    const blocked = cells.filter(([x, z]) => isWallish(x + nrm[0] * sg * j, z + nrm[1] * sg * j)).length;
+    if (blocked > cells.length / 2 && blocked > 1) { k = sg * (j - 1); break; }
+  }
+  if (!k) { setHud('Another wall is in the way.'); return run; }
+  pushHistory();
+  const shift = growFor(cells.map(([x, z]) => [x + nrm[0] * k, z + nrm[1] * k]));
+  if (!shift) { S.history.pop(); return run; }
+  if (shift[0] || shift[1]) {
+    run = run.axis === 'x' ? { ...run, line: run.line + shift[1], a: run.a + shift[0], b: run.b + shift[0] } : { ...run, line: run.line + shift[0], a: run.a + shift[1], b: run.b + shift[1] };
+    cells = runCells(run);
+  }
+  const at = ([x, z], j) => [x + nrm[0] * j, z + nrm[1] * j];
+  const ahead = cells.filter((c) => hasSlab(...at(c, sg))).length, behind = cells.filter((c) => hasSlab(...at(c, -sg))).length;
+  const mode = behind > cells.length / 2 && ahead <= cells.length / 2 ? 'grow' : ahead > cells.length / 2 && behind <= cells.length / 2 ? 'shrink' : 'inner';
+  const cols = cells.map(([x, z]) => colOf(x, z));
+  const specs = Object.entries(S.openingSpecs).filter(([kk]) => cells.some(([x, z]) => kk === `${S.floor}|${x},${z}`));
+  const shapes = Object.entries(S.openingShapes).filter(([kk]) => cells.some(([x, z]) => kk === `${S.floor}|${x},${z}`));
+  for (const [kk] of [...specs, ...shapes]) { delete S.openingSpecs[kk]; delete S.openingShapes[kk]; }
+  const bridges = cells.filter((c) => isWallish(...at(c, -sg)));         // walls behind keep up with it
+  cells.forEach(([x, z]) => clearWalls(x, z));
+  for (const c of cells) for (let j = 1; j < Math.abs(k); j++) clearWalls(...at(c, sg * j));   // walls ahead are trimmed
+  if (mode === 'grow') for (const c of cells) for (let j = 1; j <= Math.abs(k); j++) slab(...at(c, sg * j));
+  if (mode === 'shrink') for (const c of cells) for (let j = 0; j < Math.abs(k); j++) clearCol(...at(c, sg * j));
+  for (const c of bridges) for (let j = 0; j < Math.abs(k); j++) stampColumn(...at(c, sg * j));
+  cells.forEach((c, i) => {
+    const [x, z] = at(c, k);
+    for (let y = 1; y <= S.ny; y++) { const t = cols[i][y]; if (t) S.voxels.set(key(x, y, z), t); else S.voxels.delete(key(x, y, z)); }
+    if (cols[i][0]) slab(x, z);                   // a wall on the slab stays on the slab
+  });
+  for (const [kk, v] of specs) { const [x, z] = kk.split('|')[1].split(',').map(Number); S.openingSpecs[`${S.floor}|${x + nrm[0] * k},${z + nrm[1] * k}`] = v; }
+  for (const [kk, v] of shapes) { const [x, z] = kk.split('|')[1].split(',').map(Number); S.openingShapes[`${S.floor}|${x + nrm[0] * k},${z + nrm[1] * k}`] = v; }
+  // rooms that touch the wall follow it
+  for (const rm of S.rooms) {
+    if (rm.shape && rm.shape.kind !== 'rect') continue;
+    const [lo, hi, e0, e1] = run.axis === 'x' ? [rm.x0, rm.x1, 'z0', 'z1'] : [rm.z0, rm.z1, 'x0', 'x1'];
+    if (hi < run.a || lo > run.b) continue;
+    if (rm[e1] === run.line - 1) rm[e1] = Math.max(rm[e0], rm[e1] + k);
+    else if (rm[e0] === run.line + 1) rm[e0] = Math.min(rm[e1], rm[e0] + k);
+  }
+  applyStairwells();
+  onModelChanged({ skip3dFit: true });
+  return { ...run, line: run.line + k };
+}
+
+// ── bend a straight run: it becomes a wall object ──
+function bendRun(run, h) {
+  if (!editable() || Math.abs(h) < 0.25) return;
+  const cells = runCells(run), nrm = runNormal(run), a = cells[0], b = cells[cells.length - 1];
+  const inA = cells.filter(([x, z]) => hasSlab(x + nrm[0], z + nrm[1])).length, inB = cells.filter(([x, z]) => hasSlab(x - nrm[0], z - nrm[1])).length;
+  // left normal of a→b is (−u.z, u.x): for a run along +x that is +z, along +z it is −x
+  const left = run.axis === 'x' ? 1 : -1, half = cells.length / 2;
+  const fill = inA > half && inB <= half ? left : inB > half && inA <= half ? -left : 0;
+  pushHistory();
+  const shift = growFor(bendArea(a, b, h * left));
+  if (!shift) { S.history.pop(); return; }
+  const mv = ([x, z]) => [x + shift[0], z + shift[1]];
+  const w = { id: uid(), a: mv(a), b: mv(b), bulge: h * left, fill, base: {}, run: true };
+  applyWall(w);
+  wallsOf().push(w);
+  S.wallSel = { kind: 'wall', id: w.id };
+  onModelChanged({ skip3dFit: true });
+}
+function setWallBulge(w, h) {
+  if (!editable()) return;
+  pushHistory();
+  if (!growFor(bendArea(w.a, w.b, h))) { S.history.pop(); return; }
+  w.bulge = Math.abs(h) < 0.25 ? 0 : h;
+  applyWall(w);
+  if (!w.bulge && w.run) {                      // straight again: plain wall, push / pull works
+    S.floors[S.floor].walls = wallsOf().filter((x) => x !== w);
+    const hit = wallHit(...w.a); S.wallSel = hit?.kind === 'run' ? hit : null;
+  }
+  onModelChanged({ skip3dFit: true });
+}
+function moveWallObj(w, k) {
+  if (!editable() || !k) return;
+  const u = [w.b[0] - w.a[0], w.b[1] - w.a[1]], len = Math.hypot(...u) || 1;
+  const d = [Math.round((-u[1] / len) * k), Math.round((u[0] / len) * k)];
+  pushHistory();
+  if (!growFor(bendArea([w.a[0] + d[0], w.a[1] + d[1]], [w.b[0] + d[0], w.b[1] + d[1]], w.bulge))) { S.history.pop(); return; }
+  restoreBase(w); w.base = {};
+  w.a = [w.a[0] + d[0], w.a[1] + d[1]]; w.b = [w.b[0] + d[0], w.b[1] + d[1]];
+  applyWall(w);
+  onModelChanged({ skip3dFit: true });
+}
+function deleteWallSel() {
+  const sel = S.wallSel;
+  if (!sel || !editable()) return;
+  pushHistory();
+  if (sel.kind === 'wall') {
+    const w = selWall();
+    if (w) { restoreBase(w); if (w.run) for (const [x, z] of lineCells(w.a, w.b)) clearWalls(x, z); }
+    S.floors[S.floor].walls = wallsOf().filter((x) => x !== w);
+  } else for (const [x, z] of wallSelCells(sel)) clearWalls(x, z);
+  S.wallSel = null;
+  onModelChanged({ skip3dFit: true });
+  renderSelectPanel();
+}
+
+// ── radius of a round / oval / polygonal room ──
+function resizeRing(rm, factor) {
+  if (!editable() || !rm || Math.abs(factor - 1) < 0.01) return;
+  const scale = (sh) => (sh.kind === 'ellipse' ? { ...sh, rx: Math.max(1, sh.rx * factor), rz: Math.max(1, sh.rz * factor) } : { ...sh, r: Math.max(1, sh.r * factor) });
+  let next = scale(rm.shape);
+  const t = ringThick(rm);
+  pushHistory();
+  const shift = fitSite(shapeOffset(next, t + 1));
+  if (!shift) { S.history.pop(); return; }
+  if (shift[0] || shift[1]) next = { ...next, cx: next.cx + shift[0], cz: next.cz + shift[1] };
+  const old = rm.shape, oldRing = new Set(ringCells(rm).map((c) => ck(...c)));
+  // doors and windows on the ring keep their direction from the centre
+  const ops = listOpenings().filter((op) => op.cells.some((c) => oldRing.has(ck(...c)))).map((op) => {
+    const [x, z] = op.cells[Math.floor(op.cells.length / 2)];
+    return { type: op.type, size: op.size, spec: S.openingSpecs[specKey(op)], ang: Math.atan2(z + 0.5 - old.cz, x + 0.5 - old.cx) };
+  });
+  const oldOuter = shapeCells(shapeOffset(old, t)), newOuterSet = new Set(shapeCells(shapeOffset(next, t)).map((c) => ck(...c)));
+  const others = S.rooms.filter((r) => r !== rm);
+  const ownedBy = (x, z) => others.some((r) => (r.shape && r.shape.kind !== 'rect' ? shapeContains(r.shape, x + 0.5, z + 0.5) : x >= r.x0 - 1 && x <= r.x1 + 1 && z >= r.z0 - 1 && z <= r.z1 + 1));
+  const rimOut = shapeCells(shapeOffset(old, t + 1)).filter((c) => !oldOuter.some((o) => o[0] === c[0] && o[1] === c[1]));
+  const exterior = rimOut.filter((c) => hasSlab(...c)).length < rimOut.length / 2;
+  for (const [x, z] of oldOuter) {
+    if (newOuterSet.has(ck(x, z)) || ownedBy(x, z)) continue;
+    if (exterior) clearCol(x, z); else clearWalls(x, z);
+  }
+  const inner = new Set(shapeCells(next).map((c) => ck(...c)));
+  for (const [x, z] of shapeCells(shapeOffset(next, t))) {
+    slab(x, z);
+    if (inner.has(ck(x, z))) clearWalls(x, z); else stampColumn(x, z);
+  }
+  const far = Math.max(next.rx ?? next.r, next.rz ?? next.r) + t + 2;
+  for (const o of ops) {
+    for (let r = far; r > 0; r -= 0.25) {
+      const x = Math.floor(next.cx + Math.cos(o.ang) * r), z = Math.floor(next.cz + Math.sin(o.ang) * r);
+      if (!isWallish(x, z)) continue;
+      const op = placeOpening(x, z, o.type, o.size);
+      if (op && o.spec) S.openingSpecs[specKey(op)] = o.spec;
+      break;
+    }
+  }
+  rm.shape = next;
+  [rm.x0, rm.z0, rm.x1, rm.z1] = shapeBounds(next);
+  applyStairwells();
+  onModelChanged({ skip3dFit: true, refit: !!(shift[0] || shift[1]) });
+}
+const ringRadius = (rm) => (rm.shape.kind === 'ellipse' ? (rm.shape.rx + rm.shape.rz) / 2 : rm.shape.r);
+
+// ── dragging the selected wall ──
+function wallDragValue(p) {
+  const sel = S.wallSel, d = [p[0] - wallDrag.start[0], p[1] - wallDrag.start[1]];
+  if (sel.kind === 'ring') {
+    const rm = selRing(), r0 = Math.hypot(wallDrag.start[0] - rm.shape.cx, wallDrag.start[1] - rm.shape.cz);
+    const k = Math.max(0.2, Math.hypot(p[0] - rm.shape.cx, p[1] - rm.shape.cz) / Math.max(0.5, r0));
+    return Math.round(ringRadius(rm) * k * 2) / 2 / ringRadius(rm);     // radius in steps of 0.15 m
+  }
+  if (sel.kind === 'run') {
+    const v = sel.axis === 'x' ? d[1] : d[0];
+    return S.wallMode === 'bend' ? Math.round(v * 2) / 2 : Math.round(v);
+  }
+  const w = selWall(), u = [w.b[0] - w.a[0], w.b[1] - w.a[1]], len = Math.hypot(...u) || 1;
+  const v = (-u[1] / len) * d[0] + (u[0] / len) * d[1];
+  return S.wallMode === 'bend' || w.fill ? Math.round((w.bulge + v) * 2) / 2 : Math.round(v);
+}
+function wallDragHud(v) {
+  const sel = S.wallSel;
+  if (sel.kind === 'ring') { const rm = selRing(); setHud(`Radius ${((ringRadius(rm) * v) * VOXEL_M).toFixed(2)} m — release to apply`); return; }
+  const bend = S.wallMode === 'bend' || (sel.kind === 'wall' && selWall()?.fill);
+  setHud(bend ? `Bend ${(v * VOXEL_M).toFixed(2)} m — release to apply` : `${v > 0 ? 'Pull' : 'Push'} ${(Math.abs(v) * VOXEL_M).toFixed(2)} m — release to apply`);
+}
+function wallDragUpdate(p) {
+  const v = wallDragValue(p), sel = S.wallSel, w = selWall();
+  const same = sel.kind === 'ring' ? Math.abs(v - 1) < 0.02 : sel.kind === 'wall' && (S.wallMode === 'bend' || w.fill) ? v === w.bulge : v === 0;
+  wallDrag.value = same ? null : v;
+  if (same) setHud(''); else wallDragHud(v);
+}
+function checkWallSel() {
+  if (S.wallSel && !wallSelCells().some(([x, z]) => isWallish(x, z))) S.wallSel = null;
+}
+function finishWallDrag() {
+  const v = wallDrag.value, sel = S.wallSel; wallDrag = null; setHud('');
+  if (v == null) return;
+  if (sel.kind === 'ring') resizeRing(selRing(), v);
+  else if (sel.kind === 'run') { if (S.wallMode === 'bend') bendRun(sel, v); else S.wallSel = pushRun(sel, v); }
+  else { const w = selWall(); if (S.wallMode === 'bend' || w.fill) setWallBulge(w, v); else moveWallObj(w, v); }
+  renderSelectPanel();
+}
+// The selected wall, and a dashed preview while it is dragged or drawn.
+function drawWallEdit(ctx, X, Y, s) {
+  const box = (cells, fill, dash) => {
+    ctx.save();
+    ctx.fillStyle = fill; ctx.strokeStyle = DRAW_ACCENT; ctx.lineWidth = 1.5;
+    if (dash) ctx.setLineDash([4, 3]);
+    for (const [x, z] of cells) { ctx.fillRect(X(x), Y(z), s, s); if (dash) ctx.strokeRect(X(x) + 0.5, Y(z) + 0.5, s - 1, s - 1); }
+    ctx.restore();
+  };
+  if (wallDraw) box(lineCells(wallDraw.a, wallDraw.b), accentA(0.45), true);
+  const sel = S.wallSel;
+  if (!sel || S.tool2d !== 'select') return;
+  box(wallSelCells(), accentA(0.35), false);
+  const v = wallDrag?.value;
+  if (v == null) return;
+  let preview = [];
+  if (sel.kind === 'ring') {
+    const rm = selRing(), sh = rm.shape.kind === 'ellipse' ? { ...rm.shape, rx: rm.shape.rx * v, rz: rm.shape.rz * v } : { ...rm.shape, r: rm.shape.r * v };
+    preview = ringCells({ shape: sh, thick: ringThick(rm) });
+  } else if (sel.kind === 'run') {
+    const cells = runCells(sel), n = runNormal(sel);
+    preview = S.wallMode === 'bend' ? arcCells(cells[0], cells[cells.length - 1], v * (sel.axis === 'x' ? 1 : -1)) : cells.map(([x, z]) => [x + n[0] * v, z + n[1] * v]);
+  } else {
+    const w = selWall(), u = [w.b[0] - w.a[0], w.b[1] - w.a[1]], len = Math.hypot(...u) || 1;
+    if (S.wallMode === 'bend' || w.fill) preview = arcCells(w.a, w.b, v);
+    else { const d = [Math.round((-u[1] / len) * v), Math.round((u[0] / len) * v)]; preview = arcCells([w.a[0] + d[0], w.a[1] + d[1]], [w.b[0] + d[0], w.b[1] + d[1]], w.bulge); }
+  }
+  box(preview, accentA(0.18), true);
+}
+function renderWallPanel(box) {
+  const sel = S.wallSel, mode = (k, l) => `<button data-wmode="${k}" class="${S.wallMode === k ? 'active' : ''}">${l}</button>`;
+  const num = (id, label, val, step = 0.3) => `<label>${label}<input type="number" id="${id}" step="${step}" value="${val}"></label>`;
+  let html = '';
+  if (sel.kind === 'run') {
+    html = `<h3>Straight wall · ${m(sel.b - sel.a + 1)} m</h3>
+      <div class="seg wmode">${mode('push', 'Push / pull')}${mode('bend', 'Bend')}</div>
+      <div class="dims two">${num('wMove', 'Move by (m)', 0)}${num('wBend', 'Bend by (m)', 0)}</div>
+      <p class="note">Drag the wall to ${S.wallMode === 'bend' ? 'bend it into an arc' : 'push it in or pull it out'}. Walls meeting it follow, and on an outside wall the floor and roof grow or shrink with it. Arrow keys nudge it 0.3 m.</p>`;
+  } else if (sel.kind === 'wall') {
+    const w = selWall(), info = wallInfo(w);
+    html = `<h3>${info.curved ? 'Curved' : 'Straight'} wall · ${(info.len * VOXEL_M).toFixed(2)} m${info.curved ? ` · radius ${(info.R * VOXEL_M).toFixed(2)} m` : ''}</h3>
+      ${w.fill ? '' : `<div class="seg wmode">${mode('push', 'Move')}${mode('bend', 'Bend')}</div>`}
+      <div class="dims two">${num('wBulge', 'Bend (m)', (w.bulge * VOXEL_M).toFixed(2), 0.15)}${w.fill ? '' : num('wMove', 'Move by (m)', 0)}</div>
+      <p class="note">Drag the wall to ${w.fill || S.wallMode === 'bend' ? 'change the bend' : 'move it'}. Set the bend to 0 to straighten it.</p>`;
+  } else {
+    const rm = selRing();
+    html = `<h3>Round wall · ${esc(rm.name)}</h3>
+      <div class="dims two">${num('wRadius', 'Radius (m)', (ringRadius(rm) * VOXEL_M).toFixed(2), 0.15)}<span></span></div>
+      <p class="note">Drag the wall in or out to change the radius. The floor, roof and walls follow.</p>`;
+  }
+  box.innerHTML = html + '<div class="sel-actions"><button class="btn small" id="wDelete">Delete wall</button><button class="btn small" id="wDone">Done</button></div>';
+  box.querySelectorAll('[data-wmode]').forEach((b) => b.addEventListener('click', () => { S.wallMode = b.dataset.wmode; renderSelectPanel(); }));
+  const val = (id) => Math.round(parseFloat($(id).value || '0') / VOXEL_M * 2) / 2;
+  $('wMove')?.addEventListener('change', () => {
+    const k = Math.round(val('wMove'));
+    if (sel.kind === 'run') S.wallSel = pushRun(sel, k); else moveWallObj(selWall(), k);
+    renderSelectPanel();
+  });
+  $('wBend')?.addEventListener('change', () => { bendRun(sel, val('wBend')); renderSelectPanel(); });
+  $('wBulge')?.addEventListener('change', () => { setWallBulge(selWall(), val('wBulge')); renderSelectPanel(); });
+  $('wRadius')?.addEventListener('change', () => { const rm = selRing(); resizeRing(rm, (parseFloat($('wRadius').value) / VOXEL_M) / ringRadius(rm)); renderSelectPanel(); });
+  $('wDelete').addEventListener('click', deleteWallSel);
+  $('wDone').addEventListener('click', () => { S.wallSel = null; renderSelectPanel(); renderPlan(); });
+}
+
+
 initUI();
+const projects = initProjects({
+  storeKey: STORE_KEY, teamKey: 'architech.team.v1',
+  data: projectData, stats: projectStats, thumb: projectThumb, validate: checkProject,
+  shapes: Object.fromEntries(Object.entries(FOOTPRINTS).map(([k, l]) => [k, [l, FOOT_ICONS[k]]])),
+  setName: (n) => { $('projectName').value = n; save(); },
+  show3d: () => setView('3d'),
+});
+const { newShape } = await projects.boot();
 hub = initHub({
   getData: projectData,
   apply: (d) => applyProject(d),
@@ -4566,6 +5182,7 @@ if (saved) {
 }
 if (!restored) {
   resize3d();
+  if (newShape) { setFoot(newShape); $('projectName').value = 'Untitled project'; }
   generate(9, 7.5, 3);
 }
 await hub.boot({ restored });

@@ -45,12 +45,26 @@ Web-based 3D construction planning and material cost estimation.
    - **To-scale drawings PDF**: pick A4, A3, A2 or A1 and 1:50, 1:100 or 1:200 (or fit to sheet). The dialog checks
      that the plan fits and suggests a bigger sheet or smaller scale if not; plans print at true scale with the
      scale in the title block and next to the scale bar. Elevations and the section are not to scale.
-   - **DXF for CAD** (File → Drawings for CAD): AutoCAD R12 DXF in millimetres at 1:1, readable by AutoCAD, SketchUp,
+   - **DXF for CAD** (Export → CAD drawings): AutoCAD R12 DXF in millimetres at 1:1, readable by AutoCAD, SketchUp,
      Revit, BricsCAD and LibreCAD. Floors side by side; layers A-WALL (wall outlines), A-GLAZ (windows), A-DOOR
      (leaves and swings), A-AREA / A-AREA-IDEN (room outlines, names and areas), A-STRS (stairs), A-ROOF (roof
      forms) and A-ANNO-DIMS (dimension chains); door and window marks match the schedule.
+   - **3D model and 3D printing** (Export → 3D model or 3D print): **GLB** (Blender, 3ds Max, Unreal, Unity,
+     web viewers) and **OBJ** (SketchUp, Rhino, Revit and most 3D tools) in metres, one object per storey and
+     material; **STL** for printing at 1:50–1:500 in millimetres, as one watertight shell (or each floor side by side,
+     open on top, so the inside shows). Blocks become merged surfaces, not thousands of cubes. Furniture is left
+     out so the base model can be furnished in a professional tool.
 10. **Editing and detail tools**:
-    - **Select** (V): drag around part of a plan, then move it (arrow keys or drag), copy it beside itself, mirror it
+    - **House shape**: start from a rectangle, L-shape, U-shape, rounded front, circle, oval, hexagon or octagon
+      (Structure, or *Start a new house* on the Projects page).
+    - **Walls at any angle** (Draw → Wall, W): drag a straight wall; Shift snaps to 45°. Diagonal walls are closed.
+    - **Push, pull and bend walls** (Select, V): click a wall, then drag it. *Push / pull* moves a straight wall in or
+      out: walls meeting it stretch or trim to follow, on an outside wall the floor and roof grow or shrink, doors
+      and windows move with it, and the site grows if needed. *Bend* turns it into an arc (outwards adds floor,
+      inwards gives area back); set the bend to 0 to straighten it again. **Round rooms**: drag the wall of a round,
+      oval or polygonal room to change its radius; doors and windows keep their direction. Exact values can be typed
+      in the Inspector, and arrow keys nudge a wall 0.3 m.
+    - **Select** (V): drag on the floor around part of a plan, then move it (arrow keys or drag), copy it beside itself, mirror it
       left-right or front-back, rotate it 90° or clear it. Walls, doors, windows, rooms, stairs and furniture move
       together; slabs stay. **Redo** (Ctrl/⌘+Shift+Z) next to Undo.
     - **Stair types**: dog-legged, straight, L-shaped (mirrorable) and spiral, each drawn on plans, in 3D and in the
@@ -67,12 +81,15 @@ Web-based 3D construction planning and material cost estimation.
    door/window schedule, budget review, assumptions, disclaimer, one plan sheet per floor, elevations and section),
    the **drawings PDF** (plans, elevations, section), or a
    **CSV for Excel**.
-12. **Save / Open** the project as a file to share it with a contractor or keep a backup.
+12. **Projects page**: every design is kept in this browser with a 3D preview, area, floors and cost. Open,
+    rename, duplicate, download or delete them, open a project file, or start a new house from one of the shapes.
+    Download a file to keep a backup or share it with a contractor.
 
 ### Workspace
 
-- The model fills the screen. Tools sit in a **floating toolbar** at the bottom (block tools in 3D, drawing tools on
-  the plan); camera presets (3D, top, front, side), the look, roof toggle and level cut sit top-right of the 3D view.
+- The model fills the screen. Tools sit in a **floating toolbar** at the bottom: block tools in 3D; on the plan six
+  slots (Select, Draw, Openings, Build, Furniture, Comment), where Draw, Openings and Build open a row of their
+  tools above. Every export is under one **Export** menu; camera presets (3D, top, front, side), the look, roof toggle and level cut sit top-right of the 3D view.
 - **Three looks for the 3D model**: *Smooth* (default — a plain architectural model, blocks merge into continuous
   surfaces with soft shadows), *Blocks* (every 0.3 m block visible) and *Materials* (brick, concrete, terrace tiles
   and wood). Your choice is remembered in the browser.
@@ -152,7 +169,7 @@ GitHub Actions runs the same tests on every push and pull request (`.github/work
 | `regional_prices.py` | State price multipliers |
 | `budget_optimizer.py` | Cheaper material substitutions |
 | `materials_db.py` | Material price list |
-| `static/` | Frontend: `index.html`, `app.js` (Three.js editor, 2D plan, PDF export), `hub.js` (team workspace), `ui.js` (themes, panels, command box), `style.css` + `ui.css`, `legal.html` |
+| `static/` | Frontend: `index.html`, `app.js` (Three.js editor, 2D plan, wall editing, PDF / DXF export), `export3d.js` (GLB / OBJ / STL), `projects.js` (Projects page, IndexedDB), `hub.js` (team workspace), `ui.js` (themes, panels, command box), `style.css` + `ui.css`, `legal.html` |
 
 ## API
 
