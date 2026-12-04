@@ -57,7 +57,7 @@ Web-based 3D construction planning and material cost estimation.
 10. **Editing and detail tools**:
     - **House shape**: start from a rectangle, L-shape, U-shape, rounded front, circle, oval, hexagon or octagon
       (Structure, or *Start a new house* on the Projects page).
-    - **Walls at any angle** (Draw → Wall, W): drag a straight wall; Shift snaps to 45°. Diagonal walls are closed.
+    - **Walls at any angle** (Draw → Wall, W): set the wall's length, height and thickness (0.3 / 0.6 / 0.9 m) in the Inspector, then drag it out; Shift snaps to 45°. Leave Length empty to size it by dragging. A lower height gives a parapet, half wall or compound wall. Select a wall later to change any of these. Diagonal walls are closed.
     - **Push, pull and bend walls** (Select, V): click a wall, then drag it. *Push / pull* moves a straight wall in or
       out: walls meeting it stretch or trim to follow, on an outside wall the floor and roof grow or shrink, doors
       and windows move with it, and the site grows if needed. *Bend* turns it into an arc (outwards adds floor,

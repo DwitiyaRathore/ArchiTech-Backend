@@ -1902,7 +1902,7 @@ let moveDrag = null;     // dragging furniture or the selection
 planCanvas.addEventListener('pointermove', (e) => {
   S.hoverPt = planPointAt(e);
   if (wallDraw) {
-    wallDraw.b = snapWall(wallDraw.a, planCellAt(e, true), e.shiftKey);
+    wallDraw.b = fixLength(wallDraw.a, snapWall(wallDraw.a, planCellAt(e, true), e.shiftKey));
     wallDrawHud(); renderPlan(); return;
   }
   if (wallDrag) { if (S.hoverPt) wallDragUpdate(S.hoverPt); renderPlan(); return; }
@@ -1948,7 +1948,10 @@ planCanvas.addEventListener('pointermove', (e) => {
   renderPlan();
 });
 planCanvas.addEventListener('pointerup', () => {
-  if (wallDraw) { commitWallDraw(); renderSelectPanel(); renderPlan(); return; }
+  if (wallDraw) {
+    if (S.wallOpts.len && wallDraw.a[0] === wallDraw.b[0] && wallDraw.a[1] === wallDraw.b[1]) wallDraw.b = [wallDraw.a[0] + S.wallOpts.len - 1, wallDraw.a[1]];
+    commitWallDraw(); renderSelectPanel(); renderPlan(); return;
+  }
   if (wallDrag) { finishWallDrag(); renderPlan(); return; }
   if (moveDrag) {
     const md = moveDrag; moveDrag = null;
@@ -2574,6 +2577,7 @@ function setTool2d(t) {
   renderRoofPanel();
   renderSelectPanel();
   renderFurniturePanel();
+  renderWallToolPanel();
   updateToolSections();
   renderPlan();
 }
@@ -3402,8 +3406,9 @@ function applyProject(d) {
     const cleanCol = (c) => Array.isArray(c) && c.length <= MAX_Y + 2 && c.every((t) => t === null || ok.has(t));
     const cleanWalls = (ws) => (Array.isArray(ws) ? ws : []).filter((w) => w && isCell(w.a) && isCell(w.b) && Number.isFinite(w.bulge))
       .map((w) => ({ id: w.id || uid(), a: w.a, b: w.b, bulge: w.bulge, fill: [1, -1].includes(w.fill) ? w.fill : 0, run: !!w.run,
+        t: [1, 2, 3].includes(w.t) ? w.t : 1, h: Number.isInteger(w.h) && w.h > 0 ? w.h : null,
         base: Object.fromEntries(Object.entries(w.base && typeof w.base === 'object' ? w.base : {}).filter(([k, c]) => /^-?\d+,-?\d+$/.test(k) && cleanCol(c))),
-        cells: arcCells(w.a, w.b, w.bulge) }));
+        cells: [] })).map((w) => ({ ...w, cells: wallCells(w) }));
     S.floors = d.floors.slice(0, 4).map((fl) => ({ voxels: cleanVoxels(fl.v), rooms: cleanRooms(fl.rooms), stairs: cleanStairs(fl.stairs), roofs: cleanRoofs(fl.roofs), furniture: cleanFurn(fl.furniture), walls: cleanWalls(fl.walls) }));
   } else {
     // Older files: one typical floor repeated `storeys` times.
@@ -3763,7 +3768,7 @@ function drawPin(ctx, x, y, label, open, selected) {
 
 const TOOL2D_HINTS = {
   room: 'Drag a rectangle to mark a room, then name it in the list. Click a room to select it.',
-  wall: 'Drag to draw a straight wall at any angle (Shift snaps to 45°); click for a single column. Then Select (V) it to move or bend it.',
+  wall: 'Set the length, height and thickness in the Inspector, then drag to draw the wall at any angle (Shift snaps to 45°). Select (V) it later to move, bend or resize it.',
   door: 'Click a wall to add a door, or click a door to change its size.',
   window: 'Click a wall to add a window, or click a window to change its size.',
   erase: 'Click or drag to remove walls, doors and windows.',
@@ -4797,9 +4802,32 @@ const clearCol = (x, z) => { for (let y = 0; y <= S.ny + 1; y++) S.voxels.delete
 // straight or curved wall. fill = which side of the chord is indoors
 // (+1 / -1 along the left normal, 0 = free-standing): bending outwards adds
 // floor and roof, bending inwards gives that area back to the outside.
+// Sizes for new walls drawn with the Wall tool: height in blocks (null = full
+// storey), thickness in blocks, and a fixed length in blocks (null = drag).
+S.wallOpts = { h: null, t: 1, len: null };
+const wallH = (w) => clamp(w.h || S.ny, 1, S.ny);
+// A centre line made `t` blocks thick: each cell grows across the wall's local direction.
+function thickCells(line, t = 1) {
+  if (t <= 1) return line;
+  const out = [], seen = new Set(), lo = -Math.floor((t - 1) / 2);
+  line.forEach(([x, z], i) => {
+    const p = line[Math.max(0, i - 1)], q = line[Math.min(line.length - 1, i + 1)];
+    const across = Math.abs(q[0] - p[0]) >= Math.abs(q[1] - p[1]) ? [0, 1] : [1, 0];
+    for (let j = lo; j < lo + t; j++) {
+      const c = [x + across[0] * j, z + across[1] * j];
+      if (!seen.has(ck(...c))) { seen.add(ck(...c)); out.push(c); }
+    }
+  });
+  return out;
+}
+const wallCells = (w) => thickCells(arcCells(w.a, w.b, w.bulge), w.t || 1);
+// Wall blocks from level 1 up to h; anything already above is left alone.
+function stampWall(x, z, h) {
+  for (let y = 1; y <= S.ny; y++) if (y <= h) S.voxels.set(key(x, y, z), 'wall');
+}
 function applyWall(w) {
   restoreBase(w);
-  const g = arcOf(w.a, w.b, w.bulge), cells = arcCells(w.a, w.b, w.bulge), on = new Set(cells.map((c) => ck(...c)));
+  const g = arcOf(w.a, w.b, w.bulge), cells = wallCells(w), on = new Set(cells.map((c) => ck(...c)));
   if (w.fill) for (const [x, z] of lineCells(w.a, w.b)) if (!on.has(ck(x, z))) { touch(w, x, z); clearWalls(x, z); }
   if (g && w.fill) {
     const outward = Math.sign(g.h) !== w.fill;
@@ -4813,12 +4841,13 @@ function applyWall(w) {
     if (x < 0 || z < 0 || x >= S.nx || z >= S.nz) continue;
     touch(w, x, z);
     if (w.fill) slab(x, z);
-    if (!isWallish(x, z) || !w.fill) stampColumn(x, z);
+    if (!w.fill) stampWall(x, z, wallH(w));
+    else if (!isWallish(x, z)) stampColumn(x, z);
   }
   w.cells = cells;
 }
 function wallInfo(w) {
-  const g = arcOf(w.a, w.b, w.bulge), c = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]) + 1;
+  const g = arcOf(w.a, w.b, w.bulge), c = Math.round(Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1])) + 1;
   return g ? { len: g.R * g.sweep + 1, R: g.R, curved: true } : { len: c, curved: false };
 }
 
@@ -4840,16 +4869,24 @@ function snapWall(a, b, snap45) {
   const diag = Math.abs(Math.cos(ang) * Math.sin(ang)) > 0.4, l = diag ? Math.round(len / Math.SQRT2) * Math.SQRT2 : Math.round(len);
   return [a[0] + Math.round(Math.cos(ang) * l), a[1] + Math.round(Math.sin(ang) * l)];
 }
+// With a typed length the drag only sets the direction.
+function fixLength(a, b) {
+  const len = S.wallOpts.len, dx = b[0] - a[0], dz = b[1] - a[1], d = Math.hypot(dx, dz);
+  if (!len || !d) return b;
+  return [a[0] + Math.round((dx / d) * (len - 1)), a[1] + Math.round((dz / d) * (len - 1))];
+}
 function wallDrawHud() {
   const { a, b } = wallDraw, dx = b[0] - a[0], dz = b[1] - a[1];
   const ang = Math.round((Math.atan2(-dz, dx) * 180) / Math.PI);
-  setHud(`Wall ${((Math.hypot(dx, dz) + 1) * VOXEL_M).toFixed(2)} m${dx || dz ? ` at ${(ang + 360) % 360}°` : ''} · Shift snaps to 45°`);
+  const o = S.wallOpts;
+  setHud(`Wall ${((Math.round(Math.hypot(dx, dz)) + 1) * VOXEL_M).toFixed(2)} m long × ${(o.t * VOXEL_M).toFixed(1)} m thick × ${(clamp(o.h || S.ny, 1, S.ny) * VOXEL_M).toFixed(1)} m high`
+    + `${dx || dz ? ` at ${(ang + 360) % 360}°` : ''} · Shift snaps to 45°`);
 }
 function commitWallDraw() {
   const { a, b } = wallDraw; wallDraw = null;
   pushHistory();
-  if (a[0] === b[0] && a[1] === b[1]) { stampColumn(...a); onModelChanged({ skip3dFit: true }); return; }
-  const w = { id: uid(), a, b, bulge: 0, fill: 0, base: {} };
+  const o = S.wallOpts;
+  const w = { id: uid(), a, b, bulge: 0, fill: 0, base: {}, t: o.t, h: o.h };
   applyWall(w);
   wallsOf().push(w);
   S.wallSel = { kind: 'wall', id: w.id };
@@ -5094,7 +5131,7 @@ function drawWallEdit(ctx, X, Y, s) {
     for (const [x, z] of cells) { ctx.fillRect(X(x), Y(z), s, s); if (dash) ctx.strokeRect(X(x) + 0.5, Y(z) + 0.5, s - 1, s - 1); }
     ctx.restore();
   };
-  if (wallDraw) box(lineCells(wallDraw.a, wallDraw.b), accentA(0.45), true);
+  if (wallDraw) box(thickCells(lineCells(wallDraw.a, wallDraw.b), S.wallOpts.t), accentA(0.45), true);
   const sel = S.wallSel;
   if (!sel || S.tool2d !== 'select') return;
   box(wallSelCells(), accentA(0.35), false);
@@ -5109,10 +5146,27 @@ function drawWallEdit(ctx, X, Y, s) {
     preview = S.wallMode === 'bend' ? arcCells(cells[0], cells[cells.length - 1], v * (sel.axis === 'x' ? 1 : -1)) : cells.map(([x, z]) => [x + n[0] * v, z + n[1] * v]);
   } else {
     const w = selWall(), u = [w.b[0] - w.a[0], w.b[1] - w.a[1]], len = Math.hypot(...u) || 1;
-    if (S.wallMode === 'bend' || w.fill) preview = arcCells(w.a, w.b, v);
-    else { const d = [Math.round((-u[1] / len) * v), Math.round((u[0] / len) * v)]; preview = arcCells([w.a[0] + d[0], w.a[1] + d[1]], [w.b[0] + d[0], w.b[1] + d[1]], w.bulge); }
+    if (S.wallMode === 'bend' || w.fill) preview = wallCells({ ...w, bulge: v });
+    else { const d = [Math.round((-u[1] / len) * v), Math.round((u[0] / len) * v)]; preview = wallCells({ ...w, a: [w.a[0] + d[0], w.a[1] + d[1]], b: [w.b[0] + d[0], w.b[1] + d[1]] }); }
   }
   box(preview, accentA(0.18), true);
+}
+function renderWallToolPanel() {
+  const box = $('wallPanel');
+  box.hidden = S.tool2d !== 'wall';
+  if (box.hidden) return;
+  const o = S.wallOpts;
+  box.innerHTML = `<h3>New wall</h3>
+    <div class="dims">
+      <label>Length (m)<input type="number" id="wtLen" min="0.3" max="30" step="0.3" placeholder="drag" value="${o.len ? (o.len * VOXEL_M).toFixed(1) : ''}"></label>
+      <label>Height (m)<input type="number" id="wtH" min="0.3" max="${(S.ny * VOXEL_M).toFixed(1)}" step="0.3" value="${(clamp(o.h || S.ny, 1, S.ny) * VOXEL_M).toFixed(1)}"></label>
+      <label>Thickness<select id="wtT">${[1, 2, 3].map((t) => `<option value="${t}" ${t === o.t ? 'selected' : ''}>${(t * VOXEL_M).toFixed(1)} m</option>`).join('')}</select></label>
+    </div>
+    <p class="note">Drag on the plan to draw it${o.len ? ` — it stays ${(o.len * VOXEL_M).toFixed(1)} m long, the drag sets the direction; a click places it to the right` : '; leave Length empty to size it by dragging'}.
+    A lower height makes a parapet, half wall or compound wall. Shift snaps to 45°. Select (V) a wall later to change any of these.</p>`;
+  $('wtLen').addEventListener('change', (e) => { const v = parseFloat(e.target.value); o.len = v > 0 ? Math.max(1, Math.round(v / VOXEL_M)) : null; renderWallToolPanel(); });
+  $('wtH').addEventListener('change', (e) => { const v = Math.round(parseFloat(e.target.value) / VOXEL_M); o.h = v > 0 && v < S.ny ? v : null; renderWallToolPanel(); });
+  $('wtT').addEventListener('change', (e) => { o.t = parseInt(e.target.value, 10); renderWallToolPanel(); renderPlan(); });
 }
 function renderWallPanel(box) {
   const sel = S.wallSel, mode = (k, l) => `<button data-wmode="${k}" class="${S.wallMode === k ? 'active' : ''}">${l}</button>`;
@@ -5127,6 +5181,8 @@ function renderWallPanel(box) {
     const w = selWall(), info = wallInfo(w);
     html = `<h3>${info.curved ? 'Curved' : 'Straight'} wall · ${(info.len * VOXEL_M).toFixed(2)} m${info.curved ? ` · radius ${(info.R * VOXEL_M).toFixed(2)} m` : ''}</h3>
       ${w.fill ? '' : `<div class="seg wmode">${mode('push', 'Move')}${mode('bend', 'Bend')}</div>`}
+      ${w.fill ? '' : `<div class="dims">${num('wLen', 'Length (m)', ((Math.round(Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1])) + 1) * VOXEL_M).toFixed(1))}${num('wH', 'Height (m)', (wallH(w) * VOXEL_M).toFixed(1))}
+        <label>Thickness<select id="wT">${[1, 2, 3].map((t) => `<option value="${t}" ${t === (w.t || 1) ? 'selected' : ''}>${(t * VOXEL_M).toFixed(1)} m</option>`).join('')}</select></label></div>`}
       <div class="dims two">${num('wBulge', 'Bend (m)', (w.bulge * VOXEL_M).toFixed(2), 0.15)}${w.fill ? '' : num('wMove', 'Move by (m)', 0)}</div>
       <p class="note">Drag the wall to ${w.fill || S.wallMode === 'bend' ? 'change the bend' : 'move it'}. Set the bend to 0 to straighten it.</p>`;
   } else {
@@ -5145,6 +5201,14 @@ function renderWallPanel(box) {
   });
   $('wBend')?.addEventListener('change', () => { bendRun(sel, val('wBend')); renderSelectPanel(); });
   $('wBulge')?.addEventListener('change', () => { setWallBulge(selWall(), val('wBulge')); renderSelectPanel(); });
+  const resize = (fn) => { const w = selWall(); if (!w || !editable()) return; pushHistory(); fn(w); applyWall(w); onModelChanged({ skip3dFit: true }); renderSelectPanel(); };
+  $('wH')?.addEventListener('change', () => resize((w) => { w.h = clamp(Math.round(parseFloat($('wH').value) / VOXEL_M), 1, S.ny); }));
+  $('wT')?.addEventListener('change', () => resize((w) => { w.t = parseInt($('wT').value, 10); }));
+  $('wLen')?.addEventListener('change', () => resize((w) => {
+    const n = Math.max(1, Math.round(parseFloat($('wLen').value) / VOXEL_M)), dx = w.b[0] - w.a[0], dz = w.b[1] - w.a[1], d = Math.hypot(dx, dz) || 1;
+    w.b = [w.a[0] + Math.round((dx || (d === 1 && !dz ? 1 : 0)) / d * (n - 1)), w.a[1] + Math.round(dz / d * (n - 1))];
+    if (!dx && !dz) w.b = [w.a[0] + n - 1, w.a[1]];
+  }));
   $('wRadius')?.addEventListener('change', () => { const rm = selRing(); resizeRing(rm, (parseFloat($('wRadius').value) / VOXEL_M) / ringRadius(rm)); renderSelectPanel(); });
   $('wDelete').addEventListener('click', deleteWallSel);
   $('wDone').addEventListener('click', () => { S.wallSel = null; renderSelectPanel(); renderPlan(); });
