@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <link rel="icon" type="image/svg+xml" href="/static/brand/vayastu-mark.svg">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vayastu Disclaimer</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root { --ink: #1f2328; --muted: #6b6f76; --line: #e3e0da; --bg: #f4f2ee; --panel: #fff; --accent: #A0767A; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.6 Inter, system-ui, sans-serif; }
+    main { max-width: 760px; margin: 0 auto; padding: 32px 16px 64px; }
+    .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 24px 28px; }
+    h1 { font-size: 26px; margin: 0 0 4px; }
+    h2 { font-size: 17px; margin: 28px 0 6px; }
+    p, li { color: #33373d; }
+    .muted { color: var(--muted); font-size: 13px; }
+    a { color: var(--accent); }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+    th { color: var(--muted); font-weight: 600; }
+    @media (max-width: 560px) { .card { padding: 18px; } }
+  </style>
+</head>
+<body>
+<main>
+  <p><a href="/">← Back to the planner</a></p>
+  <div class="card">
+    <a href="/" aria-label="Vayastu home"><img src="/static/brand/vayastu-logo.svg" alt="Vayastu" height="44" style="display:block;margin:0 0 18px"></a>
+    <h1>Disclaimer &amp; notices</h1>
+    <p class="muted">Last updated 30 November 2026 (team workspace added)</p>
+
+    <h2>What Vayastu is</h2>
+    <p>Vayastu is a planning tool. It turns a simplified block model of a building into an indicative 2D plan, a
+      bill of quantities and a cost estimate, using standard thumb rules and indicative market rates.</p>
+
+    <h2>What it is not</h2>
+    <ul>
+      <li>It is <b>not a structural design</b>. Footing, column, beam and slab sizes and reinforcement are typical
+        assumptions, not calculations for your soil, loads or seismic zone.</li>
+      <li>It is <b>not a sanctioned building plan</b>. Plans submitted to a local authority must be prepared and
+        signed by a registered architect or licensed engineer and must follow local building bye-laws.</li>
+      <li>It is <b>not a quotation</b>. Rates vary by city, supplier, season, specification and GST treatment.</li>
+      <li>Vayastu does not provide architectural or engineering services, and nothing it produces is the work of
+        a registered architect.</li>
+    </ul>
+
+    <h2>Your responsibility</h2>
+    <p>Use the output for early budgeting and discussion only. Before you buy materials, sign a contract or start
+      construction, have a registered architect and a qualified structural engineer prepare the working drawings
+      and verify the quantities and costs. To the maximum extent permitted by law, Vayastu is provided "as is"
+      and its makers are not liable for decisions taken or losses suffered based on its estimates.</p>
+
+    <h2>Your data</h2>
+    <p>You do not need an account. A local draft is stored in your own browser and in any project file you choose to
+      download. To calculate an estimate, the block layout, room names, state, budget and rates are sent to the
+      Vayastu server; for a local draft they are used only to compute the result and are not stored.</p>
+    <p>When you share a design as a <b>team project</b>, the server stores the project, every revision, the project
+      details (client, site address, names of team members), review comments and an activity log, so your team can
+      work on it together. Anyone who can reach that server can currently see and change team projects, because
+      sign-in has not been added yet. Do not enter personal data you would not share with everyone on that network.</p>
+
+    <h2>Third-party software</h2>
+    <p>Vayastu uses these open-source components under their licences:</p>
+    <table>
+      <thead><tr><th>Component</th><th>Licence</th></tr></thead>
+      <tbody>
+        <tr><td>Three.js — © three.js authors</td><td>MIT</td></tr>
+        <tr><td>jsPDF — © James Hall, yWorks GmbH and contributors</td><td>MIT</td></tr>
+        <tr><td>jsPDF-AutoTable — © Simon Bengtsson</td><td>MIT</td></tr>
+        <tr><td>Flask — © Pallets</td><td>BSD-3-Clause</td></tr>
+        <tr><td>Inter typeface — © The Inter Project Authors</td><td>SIL Open Font License 1.1</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Copyright</h2>
+    <p>© 2026 The Vayastu authors. All rights reserved. The Vayastu name, interface and code may not be copied
+      or redistributed without permission.</p>
+  </div>
+</main>
+</body>
+</html>
