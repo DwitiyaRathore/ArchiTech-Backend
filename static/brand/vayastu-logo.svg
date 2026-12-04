@@ -1,30 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 64" role="img" aria-label="Vayastu">
-  <svg width="64" height="64" viewBox="0 0 64 64">
-  <!-- Vayastu mark: two wall planes forming a V, with doorways receding to a lit opening -->
-  <defs>
-    <linearGradient id="light" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#FFF4DE"/>
-      <stop offset="1" stop-color="#E8B562"/>
-    </linearGradient>
-    <linearGradient id="armL" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#EFE8DC"/>
-      <stop offset="1" stop-color="#C9BBA4"/>
-    </linearGradient>
-    <linearGradient id="armR" x1="1" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#E4DACA"/>
-      <stop offset="1" stop-color="#B9A98F"/>
-    </linearGradient>
-  </defs>
-  <rect width="64" height="64" rx="14" fill="#1C252F"/>
-  <path d="M6 11h11.5L27.6 51h-4.4z" fill="url(#armL)"/>
-  <path d="M46.5 11H58L40.8 51h-4.4z" fill="url(#armR)"/>
-  <g fill="none" stroke="#E8C48A" stroke-linejoin="miter">
-    <path d="M26.2 51V23.5h11.6V51" stroke-width="2.2"/>
-    <path d="M28.6 51V30.5h6.8V51" stroke-width="1.8" opacity=".9"/>
-    <path d="M30.6 51V36.5h2.8V51" stroke-width="1.4" opacity=".85"/>
-  </g>
-  <rect x="31.3" y="40" width="1.4" height="11" fill="url(#light)"/>
-  <path d="M21 52.2h22" stroke="#E8C48A" stroke-width="1.2" stroke-linecap="round" opacity=".55"/>
-</svg>
-  <text x="82" y="43" font-family="'Plus Jakarta Sans', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="27" font-weight="600" letter-spacing="7" fill="#26323F">VAYASTU</text>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 140" role="img" aria-label="Vayastu"><svg width="140" height="140" viewBox="85 37 480 480"><defs><linearGradient id="gold" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#F8D99A"/><stop offset="1" stop-color="#B77B32"/></linearGradient><linearGradient id="ivory" x2="1" y2="1"><stop stop-color="#FFF8EA"/><stop offset="1" stop-color="#D9C5A6"/></linearGradient><linearGradient id="slate" x2="1" y2="1"><stop stop-color="#52687C"/><stop offset="1" stop-color="#1B3047"/></linearGradient></defs><rect x="85" y="37" width="480" height="480" rx="110" fill="#071525"/><g transform="translate(0 8)" stroke-linejoin="round">
+<path d="M146 173 208 137 208 224 146 260Z" fill="url(#slate)"/><path d="M208 137 264 170 264 257 208 224Z" fill="#344C62"/><path d="M146 173 208 137 264 170 202 207Z" fill="url(#ivory)"/>
+<path d="M504 173 442 137 442 224 504 260Z" fill="url(#slate)"/><path d="M442 137 386 170 386 257 442 224Z" fill="#344C62"/><path d="M504 173 442 137 386 170 448 207Z" fill="url(#ivory)"/>
+<path d="M202 207 325 279 448 207 448 270 325 342 202 270Z" fill="url(#gold)"/><path d="M325 279 448 207 448 270 325 342Z" fill="#C78D43"/>
+<path d="M202 270V310L325 381 448 310V270 M202 310 325 239 448 310" fill="none" stroke="#E6B96D" stroke-width="7" opacity=".85"/><path d="M264 345 325 310 386 345 325 381Z" fill="#41576D" opacity=".65"/>
+</g></svg><g transform="translate(188 46)"><g fill="none" stroke="#26323F" stroke-width="10" stroke-linecap="square" stroke-linejoin="round"><path d="M0 0 25 48 50 0 M66 48 91 0 116 48 M132 0 157 25 182 0 M157 25V48 M198 48 223 0 248 48 M312 0H285Q267 0 267 13T285 25H294Q312 25 312 36T294 48H267 M330 0H380 M355 0V48 M398 0V32Q398 48 422 48T446 32V0"/><g fill="#C99A4B" stroke="none"><rect x="87" y="39" width="8" height="8" rx="1.5"/><rect x="219" y="39" width="8" height="8" rx="1.5"/></g></g></g></svg>

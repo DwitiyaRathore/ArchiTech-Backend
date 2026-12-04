@@ -577,3 +577,6 @@ body.left-closed .edge-toggle.left, body.right-closed .edge-toggle.right { displ
 /* ── Vayastu logo ─────────────────────────────────── */
 .logo { width: 30px; height: 30px; border-radius: 9px; background: none; box-shadow: var(--shadow-sm); display: block; }
 .brand-name { letter-spacing: .22em; font-weight: 700; font-size: 13.5px; }
+
+.brand-word { height: 13px; width: auto; display: block; }
+[data-theme="dark"] .light-only, :root:not([data-theme="dark"]) .dark-only { display: none; }
